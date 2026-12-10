@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.cache/
+# game files are never committed: the tools read them from the user's own installation
+*.fpk
+*.cpk
+*_Mdl.bin
+*_Vtx.bin
+*_Tex.bin
+*.DDS
+*.dds
+dist/
