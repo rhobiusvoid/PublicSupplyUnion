@@ -6,7 +6,7 @@ The game folder comes from, in order: the PSU_GAME_DIR environment variable, the
 import json
 import os
 
-GAME_FOLDER_NAME = "MobileSuitGundamBattleOperation2"
+STEAM_APP_ID = "1367080"  # the game, as Steam knows it
 _STEAM_ROOTS = (
     "C:/Program Files (x86)/Steam",
     "C:/Program Files/Steam",
@@ -74,7 +74,7 @@ _PATCH_GUESSES = (
 
 
 SERVER_PORT = 8443  # the Public Military Union server's HTTPS port (the game and the launcher use it too)
-STUB_INI = "gbo2_stub.ini"  # written into the game folder by the PMU launcher: [stub] server=<address>
+STUB_INI_GLOB = "*_stub.ini"  # written into the game folder by the PMU launcher: [stub] server=<address>
 
 
 def server_address():
@@ -82,15 +82,26 @@ def server_address():
     launcher wrote into the game folder. "host", "host:port" or a full http(s) address -> base URL, or None."""
     v = os.environ.get("PSU_SERVER") or _settings().get("server")
     if not v:
+        import glob
         try:
-            with open(os.path.join(game_dir(), STUB_INI), encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    k, _, val = line.partition("=")
-                    if k.strip().lower() == "server" and val.strip():
-                        v = val.strip()
-                        break
-        except (OSError, FileNotFoundError):
+            inis = sorted(glob.glob(os.path.join(game_dir(), STUB_INI_GLOB)))
+        except FileNotFoundError:
             return None
+        for ini in inis:
+            try:
+                with open(ini, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            if "[stub]" not in text:
+                continue
+            for line in text.splitlines():
+                k, _, val = line.partition("=")
+                if k.strip().lower() == "server" and val.strip():
+                    v = val.strip()
+                    break
+            if v:
+                break
     if not v:
         return None
     v = v.strip().rstrip("/")
@@ -168,17 +179,34 @@ def patch_path():
             return c
     raise FileNotFoundError(
         "Could not find the server's data patch. It is downloaded from the game server the PMU launcher set up "
-        f"(its address is in the game folder's {STUB_INI}); or set PSU_PATCH / PSU_SERVER, or put "
+        f"(its address is in the launcher's *_stub.ini in the game folder); or set PSU_PATCH / PSU_SERVER, or put "
         f"{{\"patch\": \"...\"}} or {{\"server\": \"...\"}} in {os.path.join(cache_dir(), 'settings.json')}.")
+
+
+def _steam_installs():
+    """The game's folder in every Steam library that has it, from Steam's app manifest (its installdir)."""
+    out = []
+    for lib in steam_libraries():
+        acf = os.path.join(os.path.dirname(lib), f"appmanifest_{STEAM_APP_ID}.acf")
+        try:
+            with open(acf, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    parts = line.strip().split('"')
+                    if len(parts) >= 4 and parts[1].lower() == "installdir":
+                        out.append(os.path.join(lib, parts[3]))
+                        break
+        except OSError:
+            pass
+    return out
 
 
 def game_dir():
     """The game's install folder (the one holding game.cpk). Raises FileNotFoundError with advice if not found."""
     cands = [os.environ.get("PSU_GAME_DIR"), _settings().get("game_dir")]
-    cands += [os.path.join(lib, GAME_FOLDER_NAME) for lib in steam_libraries()]
+    cands += _steam_installs()
     for c in cands:
         if c and os.path.isfile(os.path.join(c, "game.cpk")):
             return c
     raise FileNotFoundError(
-        "Could not find Gundam Battle Operation 2 (game.cpk). Set the PSU_GAME_DIR environment variable to the "
+        "Could not find the game (game.cpk). Set the PSU_GAME_DIR environment variable to the "
         f"game's folder, or put {{\"game_dir\": \"...\"}} in {os.path.join(cache_dir(), 'settings.json')}.")

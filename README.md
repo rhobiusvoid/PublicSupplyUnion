@@ -4,7 +4,7 @@ Modding tools for a certain 6v6 game: a way to make a
 custom unit, whether a kitbash or refit of suits already in the game or an outsider such as a Patlabor or a
 Scopedog, without re-learning the engine's traps each time.
 
-**Version 0.1.1: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
+**Version 0.1.2: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
 report problems as in [docs/REPORTING.md](docs/REPORTING.md); limits in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md);
 the plan in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -51,7 +51,7 @@ a sample.
 1. **Start a unit project**: one folder per unit, with a readable `unit.toml` (name, forms, stats, weapons,
    melee, which motions come from where) and a `.blend` file.
 2. **Work in Blender**: import stock suits (mesh, skeleton, every motion clip, hitboxes, muzzles, mount points),
-   kitbash parts or bring in an outside model, weight-paint it to the GBO2 skeleton, animate on that skeleton.
+   kitbash parts or bring in an outside model, weight-paint it to the game's skeleton, animate on that skeleton.
 3. **Build and check**: one command turns the project into game files. Before anything ships, a checker explains
    every problem in plain words (a missing clip the game will ask for, a borrowed melee effect, a texture table
    that doesn't match its textures, and so on).

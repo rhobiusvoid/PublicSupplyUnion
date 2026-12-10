@@ -3,8 +3,8 @@
 For anyone on the Public Military Union server who wants to look inside the game's suits, edit them, or make a new
 one. You need:
 
-- **Gundam Battle Operation 2** installed through Steam (the tools read your own copy; nothing from the game is
-  ever included in the tools).
+- **A certain 6v6 poorly-acclaimed mech game on Steam**, installed (the tools read your own copy; nothing from the game is ever included
+  in the tools).
 - **Blender 4.4 or newer.** Made and tested on 5.2 LTS: <https://www.blender.org/download/lts/> (the portable zip
   is fine).
 - The game set up through the **PMU launcher** (the add-on gets the server's data from the same server).
@@ -30,7 +30,7 @@ one. You need:
 
 3D view > press **N** > the **PSU** tab.
 
-1. **Suit**: start typing a unit code (`zk2` for Zaku II, `gm_` for GM ...) and pick one.
+1. **Suit**: start typing a unit code (`zk2`, `gm_` ...) and pick one.
 2. **Motions**: which motions to bring in, as name prefixes. The default brings idle, walk and boost. `*` brings
    all of them (a couple of minutes). Leave it empty for none.
 3. **Import suit**.

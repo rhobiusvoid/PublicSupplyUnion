@@ -6,7 +6,7 @@ from psu.containers import cpk
 
 
 class Melee(unittest.TestCase):
-    def test_zaku_heat_hawk(self):
+    def test_zk2_axe(self):
         try:
             p = cpk.PatchArchive()
         except FileNotFoundError as e:

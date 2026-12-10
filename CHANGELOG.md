@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-10)
+
+- The game is found through its Steam app manifest (any library), and the launcher's stub file by pattern.
+- Wording: the docs and the add-on no longer name the game.
+
 ## 0.1.1 (2026-12-10)
 
 - The server's data patch now comes from the game server itself: the add-on reads the address the PMU launcher

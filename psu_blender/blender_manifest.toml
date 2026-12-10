@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "psu_blender"
-version = "0.1.1"
+version = "0.1.2"
 name = "PublicSupplyUnion"
-tagline = "View and build Gundam Battle Operation 2 suits from your own game install"
+tagline = "View and build a mech game's suits from your own game install"
 maintainer = "PublicSupplyUnion"
 type = "add-on"
 blender_version_min = "4.4.0"
@@ -11,4 +11,4 @@ license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Import-Export", "Animation"]
 
 [permissions]
-files = "Reads the game's files from your own Gundam Battle Operation 2 install, writes a texture cache"
+files = "Reads the game's files from your own install, writes a texture cache"

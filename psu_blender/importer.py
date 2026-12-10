@@ -1,7 +1,7 @@
 """Build a stock suit in Blender: armature (one bone per model node), skinned meshes, materials, motions as Actions.
 
 Axes: game (x, y up, z forward) -> Blender (x, -z, y): the suit stands on Blender's ground facing -Y (Blender's
-front view), its left on +X, at the game's scale (a Zaku is about 18 units tall).
+front view), its left on +X, at the game's scale (zk2_00 is about 18 units tall).
 Bones: each bone's rest matrix is AXIS @ the node's bind matrix, so bones point up (+Z) like the game's frames and
 a pose is exactly the game's local transform: pose basis = bind local^-1 @ clip local (posing.ClipPoser).
 """

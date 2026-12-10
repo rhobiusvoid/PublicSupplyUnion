@@ -2,10 +2,10 @@
 
 What the file does: for every body motion clip of the suit, the commands to run at given frames (effects, sounds,
 bones to attach them to, offsets...). The game finds the commands by the clip's name, so a motion copied from another
-suit plays THIS suit's commands for that name (the Scopedog's renamed Dozle swings drew the Zaku's heat hawk trails;
-only sounds/effects: the Delta Kai's Blast Bolt clips fire nothing here; its second hit is code:
+suit plays THIS suit's commands for that name (the Scopedog's renamed borrowed swings drew zk2_00's axe trails;
+only sounds/effects: dkg_00's burst-bolt clips fire nothing here; its second hit is code:
 weapon アクション saber_burst_bolt looks up the weapon NAMED at_dkg_04_00 (at_dkg_05_00 when transformed) in the
-suit's loadout, MSGBO2 0x140f0f200; missing = slot 0 fires, e.g. a runaway main gun). Decoded 2026-12-08.
+suit's loadout, game exe 0x140f0f200; missing = slot 0 fires, e.g. a runaway main gun). Decoded 2026-12-08.
 
 Format (CSVB v4.3, the param-table container, used as a command store):
   0x00 "CSVBv4.3", u32 table count, u32 type array, u32 string pool, u32 signature region, u32 command entries,

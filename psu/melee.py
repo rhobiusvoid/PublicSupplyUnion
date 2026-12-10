@@ -13,7 +13,7 @@ STRIKE row: 発生フレーム (start), 継続フレーム (length), 当たり�
 The geometry below (arc_points, strike_points) is our reading of those numbers, NOT confirmed in game: the swing plane
 is the horizontal plane rolled by 傾き about the forward axis, angles run from forward towards the suit's right,
 around (左右オフセット, 高さ, 前後オフセット); a strike runs from X Y Z along yaw / pitch for 射程. Units are the game's
-(a Zaku is about 19 tall). Compare with the game before trusting a shape.
+(zk2_00 is about 19 tall). Compare with the game before trusting a shape.
 """
 import math
 

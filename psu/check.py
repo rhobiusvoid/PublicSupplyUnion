@@ -122,7 +122,7 @@ def check_bank(rep, bank, donor_bank, fc=None, donor_fc=None):
         c = bank.clip(n)
         if len(c.bone_map) != bank.skeleton.n:
             bad.append(f"{n}: made for {len(c.bone_map)} bones, the skeleton has {bank.skeleton.n}")
-        elif not c.length >= 0:  # 0 is normal (static poses: 121 of the Zaku's stock clips)
+        elif not c.length >= 0:  # 0 is normal (static poses: 121 of zk2_00's stock clips)
             bad.append(f"{n}: length {c.length}")
         else:
             wrong = [bank.skeleton.names[i] for i in c.bones() if c.track_of(i).parent != bank.skeleton.parent[i]]
@@ -134,7 +134,7 @@ def check_bank(rep, bank, donor_bank, fc=None, donor_fc=None):
     # lesson 6: effects and sounds come from the model's command file, by clip name
     if fc is not None:
         tabs = set(fc.index)
-        if donor_fc is not None:  # most stock clips have no commands (Zaku: 1,668 of 2,405); compare with the donor
+        if donor_fc is not None:  # most stock clips have no commands (zk2_00: 1,668 of 2,405); compare with the donor
             silent = sorted(k for k in keys if k not in tabs and k in donor_fc.index)
             if silent:
                 rep.add("warning", topic, "clips the donor suit gives sounds or effects, but this unit's command "
@@ -224,7 +224,7 @@ def check_tables(rep, patch, units):
                     rep.add("warning", f"melee {code} #{r[0]} {d}",
                             f"reads {'SLASH' if typ == 0 else 'STRIKE'} row {arc}, which other suits only use as a "
                             f"{'STRIKE' if typ == 0 else 'SLASH'} row: probably the wrong type (the pile bunker "
-                            "did heat hawk swings this way)")
+                            "did axe swings this way)")
 
 
 # ---------------------------------------------------------------- the whole unit

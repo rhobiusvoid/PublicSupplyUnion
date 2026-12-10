@@ -1,4 +1,4 @@
-"""PublicSupplyUnion for Blender: view, edit and export Gundam Battle Operation 2 suits from your own game install.
+"""PublicSupplyUnion for Blender: view, edit and export the game's suits from your own install.
 
 3D view > Sidebar (N) > PSU: Import a suit (with motions, weapons, melee hit shapes), play its motions, edit its
 meshes, Export them back to game files, Check a mod folder, and Report a problem.
@@ -102,7 +102,7 @@ class PSU_Preferences(bpy.types.AddonPreferences):
     bl_idname = __package__
     game_dir: bpy.props.StringProperty(
         name="Game folder", subtype="DIR_PATH", update=lambda s, c: _apply_prefs(),
-        description="Gundam Battle Operation 2's install folder (the one holding game.cpk). Empty: found "
+        description="The game's install folder (the one holding game.cpk). Empty: found "
                     "automatically in the usual Steam libraries")
     server: bpy.props.StringProperty(
         name="Game server", update=lambda s, c: _apply_prefs(),
@@ -375,7 +375,7 @@ class PSU_SceneSettings(bpy.types.PropertyGroup):
     clips: bpy.props.StringProperty(
         name="Motions", default="a0_base_f,a0_walk_f,a0_dash_f",
         description="Which motions to bring in: clip name prefixes separated by commas, * for all (slow: about "
-                    "2 minutes for a Zaku), empty for none")
+                    "2 minutes for zk2_00), empty for none")
     weapons: bpy.props.BoolProperty(name="Weapons", default=True,
                                     description="The suit's weapons: the main one in hand, the others where the "
                                                 "suit stows them (needs the server data patch)")

@@ -68,7 +68,7 @@ class ServerPatch(unittest.TestCase):
     def test_address_from_the_launchers_stub_file(self):
         os.environ.pop("PSU_SERVER")
         with tempfile.TemporaryDirectory() as g:
-            with open(os.path.join(g, config.STUB_INI), "w") as f:
+            with open(os.path.join(g, "pmu_stub.ini"), "w") as f:
                 f.write("[stub]\nserver=203.0.113.9\nlog=0\n")
             with mock.patch.object(config, "game_dir", return_value=g):
                 self.assertEqual(config.server_address(), "https://203.0.113.9:8443")
