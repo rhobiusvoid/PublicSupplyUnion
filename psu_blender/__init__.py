@@ -13,6 +13,7 @@ import sys
 import traceback
 
 import bpy
+import numpy as np
 
 # the format library: bundled inside the add-on (release zip), or the PublicSupplyUnion folder next to this one (dev)
 try:
@@ -25,6 +26,11 @@ except ImportError:
 def lib(name):
     """a psu module by dotted name: lib('motion.bank')"""
     return importlib.import_module(f"{_PSU.__name__}.{name}")
+
+
+def lib_blender(name):
+    """a module of this add-on: lib_blender('motion_source')"""
+    return importlib.import_module(f"{__package__}.{name}")
 
 
 # ---------------------------------------------------------------- logging and errors
@@ -224,6 +230,112 @@ class PSU_OT_play(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_CLIP_BASES = {}
+
+
+def _clip_base_search(self, context, edit_text):
+    rig = _active_rig(context)
+    if rig is None or not rig.get("psu_bank"):
+        return []
+    bank = rig["psu_bank"]
+    if bank not in _CLIP_BASES:
+        B = lib("motion.bank")
+        b = B.Bank.parse(bank, lib("containers.cpk").game().read(B.bank_path(bank)))
+        _CLIP_BASES[bank] = sorted({lib("posing").clip_base(n) for n in b.clip_names()})
+    cat = lib("catalogue")
+    t = edit_text.split("  ")[0]
+    return [f"{c}  ({cat.describe(c)})" for c in _CLIP_BASES[bank] if t in c][:300]
+
+
+def _source_poll(self, obj):
+    """any armature but the suit being retargeted onto: another imported suit works too (its motions, any suit)"""
+    try:
+        target = _active_rig(bpy.context)
+    except AttributeError:
+        target = None
+    return obj.type == "ARMATURE" and obj != target
+
+
+def _retarget_spec(s):
+    spec = {"fit": "native" if s.rt_native else "stretch", "smooth": s.rt_smooth, "arms": s.rt_arms}
+    if s.rt_cycle:
+        spec.update(span="loop", loop=True)
+    if s.rt_plant:
+        spec["plant"] = "source"
+    if s.rt_knees:
+        spec["knees"] = "template"
+    return spec
+
+
+class PSU_OT_retarget(bpy.types.Operator):
+    """Convert the source armature's action into this suit's motion, exactly as the server would build it, and
+    preview it (Export writes it into the motion bank)"""
+    bl_idname = "psu.retarget"
+    bl_label = "Retarget onto suit"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.psu
+        rig = _active_rig(context)
+
+        def run():
+            if rig is None:
+                raise ValueError("import a suit first and select it")
+            if s.rt_source is None or s.rt_action is None:
+                raise ValueError("pick the source armature and its action")
+            base = s.rt_base.split("  ")[0].strip()
+            if not base:
+                raise ValueError("pick the suit motion to replace (e.g. a0_walk_fa0)")
+            msgs = []
+            act = lib_blender("motion_source").retarget_onto(rig, s.rt_source, s.rt_action, base, _retarget_spec(s),
+                                                             report=msgs.append)
+            for m in msgs:
+                LOG.info(m)
+            self.report({"INFO"}, msgs[-1] if msgs else f"retargeted onto {act.name}")
+            return {"FINISHED"}
+        return guarded(self, "Retarget", run) or {"CANCELLED"}
+
+
+class PSU_OT_save_motion(bpy.types.Operator):
+    """Save the source armature's action (or all its actions) as a motion file, for the server's motionImports
+    (events.json: {"unit", "source": {"kind": "file", "path"}, "clips": {suit motion: action name}})"""
+    bl_idname = "psu.save_motion"
+    bl_label = "Save motion file"
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.npz", options={"HIDDEN"})
+    all_actions: bpy.props.BoolProperty(name="Every action of this armature", default=False)
+
+    def invoke(self, context, event):
+        s = context.scene.psu
+        name = (s.rt_action.name if s.rt_action else "motion").replace("|", "_").replace(" ", "_")
+        self.filepath = os.path.join(os.path.expanduser("~/Documents/PSU mods/motions"), name + ".npz")
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        s = context.scene.psu
+
+        def run():
+            if s.rt_source is None:
+                raise ValueError("pick the source armature")
+            arm = s.rt_source
+            if self.all_actions:
+                acts = [a for a in bpy.data.actions if a.slots and any(sl.name_display == arm.name for sl in a.slots)]
+            else:
+                acts = [s.rt_action] if s.rt_action else []
+            if not acts:
+                raise ValueError("no action to save: pick one (or tick Every action)")
+            path = bpy.path.ensure_ext(self.filepath, ".npz")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            bone_map, missing = lib_blender("motion_source").save_motion_file(arm, acts, path,
+                                                                              target_rig=_active_rig(context))
+            LOG.info("motion file %s: %d actions, bone map %s", path, len(acts), bone_map)
+            note = f", not found: {', '.join(missing)}" if missing else ""
+            self.report({"INFO"}, f"Saved {len(acts)} motions to {path} ({len(bone_map)} bones mapped{note})")
+            return {"FINISHED"}
+        return guarded(self, "Save motion file", run) or {"CANCELLED"}
+
+
 def _active_rig(context):
     ob = context.active_object
     while ob is not None and ob.type != "ARMATURE":
@@ -274,7 +386,8 @@ class PSU_OT_export(bpy.types.Operator):
             written, warnings = exporter.export_suit(rig, folder, new, s.new_unit.strip() or None,
                                                      report=lambda m: self.report({"INFO"}, m),
                                                      middle_distance=s.middle_distance, motions=s.export_motions,
-                                                     new_bank=s.new_bank.strip() or None)
+                                                     new_bank=s.new_bank.strip() or None,
+                                                     far_distance=s.far_distance)
             rep = _run_check(folder)
             lines = [f"PublicSupplyUnion export {datetime.datetime.now():%Y-%m-%d %H:%M}",
                      f"suit {source} -> model {new}", "", "files:"] + [f"  {w}" for w in written]
@@ -364,6 +477,30 @@ class PSU_OT_report(bpy.types.Operator):
 
 # ---------------------------------------------------------------- UI
 class PSU_SceneSettings(bpy.types.PropertyGroup):
+    rt_source: bpy.props.PointerProperty(
+        name="Source", type=bpy.types.Object, poll=_source_poll,
+        description="Any armature with animation (an imported FBX, BVH, glTF ...): its bones are matched to the "
+                    "suit's by name (Mixamo, Unreal, 3ds Max Biped, HumanIK and similar rigs are recognised)")
+    rt_action: bpy.props.PointerProperty(name="Action", type=bpy.types.Action,
+                                         description="The source animation to convert")
+    rt_base: bpy.props.StringProperty(name="Suit motion", search=_clip_base_search,
+                                      description="The suit's motion it replaces (the game only plays the motions it "
+                                                  "asks for by name: walk, run, boost, idle ...)")
+    rt_native: bpy.props.BoolProperty(name="Keep source length", default=False,
+                                      description="Off: stretched to the game clip's own length (its timing stays "
+                                                  "in step with the game). On: the source's length")
+    rt_cycle: bpy.props.BoolProperty(name="Loop: use its cycle", default=False,
+                                     description="Find the repeating cycle in the source (a walk that starts from "
+                                                 "standing) and loop it seamlessly")
+    rt_arms: bpy.props.BoolProperty(name="Source arms", default=False,
+                                    description="Off: the arms keep the game clip's pose, so weapons still aim. On: "
+                                                "the source's arm motion")
+    rt_plant: bpy.props.BoolProperty(name="Plant feet", default=False,
+                                     description="Place the feet where the source's feet are (legs re-solved)")
+    rt_knees: bpy.props.BoolProperty(name="Game knees", default=False,
+                                     description="Leave the knees to the game (its leg IK bends them)")
+    rt_smooth: bpy.props.FloatProperty(name="Smoothing", default=1.5, min=0.0, max=10.0,
+                                       description="Smoothing over frames (0 = none)")
     suit: bpy.props.StringProperty(name="Suit", search=_suit_search,
                                    description="Unit code (type to search: zk2, gm_, ...)")
     bank: bpy.props.StringProperty(name="Bank", search=_bank_search,
@@ -390,8 +527,11 @@ class PSU_SceneSettings(bpy.types.PropertyGroup):
                                                                      "should give it (default: the model name)")
     middle_distance: bpy.props.BoolProperty(
         name="Also at middle distance", default=True,
-        description="Copy your full-detail edits into the game's middle-distance model (the far model keeps the "
-                    "stock shape: it uses its own small texture)")
+        description="Copy your full-detail edits into the game's middle-distance model")
+    far_distance: bpy.props.BoolProperty(
+        name="Rebuild the far model", default=True,
+        description="When the full-detail parts or the textures changed: simplify them into the far model and paint "
+                    "it from a small copy of the suit's textures (the stock far model would show the old shape)")
     export_motions: bpy.props.BoolProperty(
         name="Motions", default=True,
         description="Also export motions you changed (only changed bones are re-keyed). A new model gets its own "
@@ -453,6 +593,151 @@ class PSU_PT_motions(_Panel, bpy.types.Panel):
         if len(acts) > 60:
             box.label(text=f"... {len(acts) - 60} more: narrow the filter")
         box.label(text="Legs: the game's leg IK is not simulated yet", icon="ERROR")
+        rt = self.layout.box()
+        rt.label(text="Retarget animation", icon="ARMATURE_DATA")
+        rt.prop(s, "rt_source")
+        rt.prop(s, "rt_action")
+        rt.prop(s, "rt_base")
+        row = rt.row()
+        row.prop(s, "rt_cycle")
+        row.prop(s, "rt_native")
+        row = rt.row()
+        row.prop(s, "rt_arms")
+        row.prop(s, "rt_plant")
+        row.prop(s, "rt_knees")
+        rt.prop(s, "rt_smooth")
+        row = rt.row()
+        row.operator("psu.retarget", icon="CON_ARMATURE")
+        row.operator("psu.save_motion", icon="FILE_TICK")
+
+
+_TEXTURE_SETS = {}
+
+
+def _texture_sets(model):
+    """{set: [detail levels]} of a suit's texture sets (cached: reading the paint pack takes a moment)"""
+    if model not in _TEXTURE_SETS:
+        tx = lib("textures").Textures(lib("containers.cpk").game(), model)
+        out = {}
+        for lod, sets in tx.lod_sets().items():
+            for t in sets:
+                out.setdefault(t, []).append(lod)
+        _TEXTURE_SETS[model] = out
+    return _TEXTURE_SETS[model]
+
+
+_ROLE_ITEMS = [("col", "Colour", "col: the colour map (DXT5)"),
+               ("gloss", "Gloss", "gloss: the gloss map (DXT5)"),
+               ("chg_n2", "Paint regions", "chg_n2: alpha = which paint region a texel is (keep its values: they "
+                                           "are region numbers, not shades); RGB = paint detail"),
+               ("bump", "Bump", "bump: packed normal map in _Tex.bin (R = normal x, G = surface detail, B = 255, "
+                                "A = normal y): not an ordinary RGB normal map")]
+
+
+class PSU_OT_texture_save(bpy.types.Operator):
+    """Save one of the suit's textures as a PNG (to paint in any image editor, then Replace)"""
+    bl_idname = "psu.texture_save"
+    bl_label = "Save texture as PNG"
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.png", options={"HIDDEN"})
+    tex_set: bpy.props.StringProperty()
+    role: bpy.props.EnumProperty(items=_ROLE_ITEMS)
+
+    def invoke(self, context, event):
+        rig = _active_rig(context)
+        self.filepath = os.path.join(_default_folder(), "textures", f"{rig['psu_model']}_{self.tex_set}_{self.role}.png")
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        rig = _active_rig(context)
+
+        def run():
+            tx = lib("textures").Textures(lib("containers.cpk").game(), rig["psu_model"])
+            rgba = tx.get(self.tex_set, self.role)
+            if rgba is None:
+                raise ValueError(f"texture set {self.tex_set} has no {self.role} image")
+            path = bpy.path.ensure_ext(bpy.path.abspath(self.filepath), ".png")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            lib("dds").write_png(path, rgba)
+            self.report({"INFO"}, f"Saved {rgba.shape[1]}x{rgba.shape[0]} to {path}")
+            return {"FINISHED"}
+        return guarded(self, "Save texture", run) or {"CANCELLED"}
+
+
+class PSU_OT_texture_replace(bpy.types.Operator):
+    """Use a PNG for one of the suit's textures (export writes it in the game's format)"""
+    bl_idname = "psu.texture_replace"
+    bl_label = "Replace texture"
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.png", options={"HIDDEN"})
+    tex_set: bpy.props.StringProperty()
+    role: bpy.props.EnumProperty(items=_ROLE_ITEMS)
+    clear: bpy.props.BoolProperty(default=False, options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        if self.clear:
+            return self.execute(context)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        rig = _active_rig(context)
+        key = f"psu_tex_{self.tex_set}_{self.role}"
+        if self.clear:
+            rig.pop(key, None)
+            return {"FINISHED"}
+
+        def run():
+            rgba = lib("dds").read_png(bpy.path.abspath(self.filepath))  # readable now, not only at export
+            rig[key] = self.filepath
+            if self.role == "col":  # show it on the suit
+                for img in bpy.data.images:
+                    if img.get("psu_texture") == f"{rig['psu_model']}:{self.tex_set}:col":
+                        h, w = rgba.shape[:2]
+                        img.scale(w, h)
+                        img.pixels.foreach_set((rgba[::-1].astype(np.float32) / 255.0).ravel())
+                        img.update()
+            self.report({"INFO"}, f"Set {self.tex_set} {self.role}: {self.filepath} ({rgba.shape[1]}x{rgba.shape[0]})")
+            return {"FINISHED"}
+        return guarded(self, "Replace texture", run) or {"CANCELLED"}
+
+
+class PSU_PT_textures(_Panel, bpy.types.Panel):
+    bl_label = "Textures"
+    bl_parent_id = "PSU_PT_main"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def draw(self, context):
+        rig = _active_rig(context)
+        col = self.layout.column()
+        col.label(text="Paint the colour maps in Texture Paint, or save any texture as PNG and replace it.")
+        try:
+            sets = _texture_sets(rig["psu_model"])
+        except Exception as e:  # noqa: BLE001
+            col.label(text=f"No texture sets: {e}", icon="ERROR")
+            return
+        where = {0: "full detail", 1: "middle", 2: "far"}
+        for t, lods in sorted(sets.items()):
+            box = col.box()
+            box.label(text=f"Set {t}: " + ", ".join(where.get(x, str(x)) for x in sorted(lods)), icon="TEXTURE")
+            for role, label, _ in _ROLE_ITEMS:
+                row = box.row(align=True)
+                row.label(text=label)
+                op = row.operator("psu.texture_save", text="", icon="EXPORT")
+                op.tex_set, op.role = t, role
+                op = row.operator("psu.texture_replace", text="", icon="FILEBROWSER")
+                op.tex_set, op.role, op.clear = t, role, False
+                path = rig.get(f"psu_tex_{t}_{role}")
+                if path:
+                    row.label(text=os.path.basename(path))
+                    op = row.operator("psu.texture_replace", text="", icon="X")
+                    op.tex_set, op.role, op.clear = t, role, True
+        col.label(text="The far set is rebuilt at export when the far model is", icon="INFO")
 
 
 class PSU_PT_export(_Panel, bpy.types.Panel):
@@ -469,12 +754,14 @@ class PSU_PT_export(_Panel, bpy.types.Panel):
         if s.new_model.strip():
             col.prop(s, "new_unit")
         col.prop(s, "middle_distance")
+        col.prop(s, "far_distance")
         row = col.row()
         row.prop(s, "export_motions")
         row.prop(s, "new_bank", text="Bank")
         col.prop(s, "out_dir")
         col.operator("psu.export", icon="EXPORT")
         col.label(text="Edit Detail 0 meshes; new parts use this suit's own materials")
+        col.label(text="Painted / replaced textures go in too (Textures panel)")
 
 
 class PSU_PT_check(_Panel, bpy.types.Panel):
@@ -502,8 +789,9 @@ class PSU_PT_help(_Panel, bpy.types.Panel):
         col.label(text="Reports go to Documents/PSU mods/reports")
 
 
-CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_refresh_server, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_check,
-           PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_export, PSU_PT_check, PSU_PT_help)
+CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_refresh_server, PSU_OT_retarget, PSU_OT_save_motion,
+           PSU_OT_texture_save, PSU_OT_texture_replace, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_check,
+           PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_textures, PSU_PT_export, PSU_PT_check, PSU_PT_help)
 
 
 def register():

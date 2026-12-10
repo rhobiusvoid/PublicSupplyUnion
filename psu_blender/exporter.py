@@ -145,8 +145,10 @@ def copy_to_middle_distance(model, changed_subs):
 
 
 def export_suit(rig, folder, new_model=None, unit_code=None, report=print, middle_distance=True, motions=True,
-                new_bank=None):
-    """Write the suit's model into folder (laid out like the game's). -> (written paths, warnings)"""
+                new_bank=None, far_distance=True, textures=True):
+    """Write the suit's model into folder (laid out like the game's). far_distance: rebuild the far model from the
+    full-detail parts when they or the textures changed. textures: painted / replaced textures. -> (written paths,
+    warnings)"""
     archive = lib("containers.cpk").game()
     source = rig["psu_model"]
     mp = lib("suits").model_path(source)
@@ -203,9 +205,24 @@ def export_suit(rig, folder, new_model=None, unit_code=None, report=print, middl
         changed_subs.add(sm.index)
     if middle_distance and changed_subs:
         warnings += copy_to_middle_distance(model, changed_subs)
+    tx = lib("textures").Textures(archive, source, model=model)
+    n_tex = 0
+    if textures:
+        from .textures import apply_edits
+        n_tex, tw = apply_edits(rig, tx, report)
+        warnings += tw
+    if far_distance and (changed_subs or n_tex):
+        try:
+            warnings += lib("lod").far_model(model, tx, report=report)
+        except ValueError as e:
+            warnings.append(f"far model not rebuilt: {e}")
     build = lib("build")
     new = new_model or source
-    files = build.model_files(archive, source, model, new) if (changed or new != source) else {}
+    if new != source and (new in lib("suits").server_names()[0] or new in lib("suits").models(archive)):
+        warnings.append(f"model name {new} is already used by the game or by one of the server's units: exporting "
+                        "over it replaces that suit's look. Pick another name for a new suit")
+    edited = tx.files()
+    files = build.model_files(archive, source, model, new, changed=edited) if (changed or new != source or edited)         else {}
     bank_out = rig.get("psu_bank") or None
     if motions:
         if new != source and bank_out:
@@ -223,7 +240,7 @@ def export_suit(rig, folder, new_model=None, unit_code=None, report=print, middl
     if new != source:
         entry = build.unit_json(unit_code or new, rig.get("psu_unit") or source, new, bank_out)
         written.append(build.write_unit_json(folder, entry))
-    report(f"{source}: {changed} parts rewritten, {len(written)} files written to {folder}")
+    report(f"{source}: {changed} parts rewritten, {n_tex} textures, {len(written)} files written to {folder}")
     return written, warnings
 
 
@@ -258,7 +275,8 @@ def suit_actions(rig):
 
 
 def free_bank_name(archive):
-    have = set(lib("suits").banks(archive))
+    """the first ms_9xx neither the game nor the server's units use"""
+    have = set(lib("suits").banks(archive)) | lib("suits").server_names()[1]
     for k in range(900, 1000):
         if f"ms_{k}" not in have:
             return f"ms_{k}"
@@ -272,7 +290,9 @@ def export_motions(rig, out_bank=None, report=print):
     archive = lib("containers.cpk").game()
     stock = rig.get("psu_bank")
     acts = [a for a in suit_actions(rig) if a.get("psu_hash") != action_hash(a)]
-    if not acts:
+    # retargeted motions not edited since: their converted clips go in exactly as the converter made them
+    retargeted = [a for a in suit_actions(rig) if a.get("psu_retarget") and a.get("psu_hash") == action_hash(a)]
+    if not acts and not retargeted:
         return {}, [], 0
     if not stock:
         return {}, ["motions were edited, but this suit was imported without a motion bank"], 0
@@ -287,6 +307,13 @@ def export_motions(rig, out_bank=None, report=print):
     ad = rig.animation_data or rig.animation_data_create()
     prev = (ad.action, ad.action_slot, scene.frame_current, scene.frame_start, scene.frame_end)
     warnings, changed = [], 0
+    import base64
+    import json as _json
+    for act in retargeted:
+        for fname, (clip64, mask64) in _json.loads(act["psu_retarget"]).items():
+            mask = base64.b64decode(mask64) or None
+            bank.set_clip(fname, base64.b64decode(clip64), mask=mask)
+            changed += 1
     from .importer import play
     try:
         for act in acts:

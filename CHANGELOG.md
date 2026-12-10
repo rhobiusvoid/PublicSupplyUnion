@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.0 (2026-12-10)
+
+Brings in the useful parts of Chlore's Preservation Studio (used with permission), rewritten for PSU, and
+the Public Military Union server suite.
+
+- Textures (PSU > Textures): paint a suit's colour maps in Blender, or save any texture of its sets (colour, gloss,
+  paint regions, bump) as PNG and replace it; export encodes them in the game's own formats (DXT5 / 32-bit, the
+  paint pack's member order and alignment kept, bump maps appended to the _Tex.bin).
+- Far model: rebuilt at export when the full-detail parts or textures changed. The full-detail parts are simplified
+  (edge collapse onto existing vertices: no holes, UV seams stay closed) to about 1,200 triangles and painted from a
+  small atlas of the suit's texture sets. Before, the far model kept the stock shape.
+- Another imported suit can be the source for Retarget animation (the studio's donor-motion workshop).
+- New motion banks and model names also avoid the ones the server's units already use (e.g. ms_768, sdg_00).
+- Checker: paint packs (binding first, every bound set present and decodable, formats and sizes as the game's).
+- Command line: `files`, `extract`, `textures` (save every texture as PNG; replace from PNG into a mod folder,
+  `--far` rebuilds the far model).
+- Suite: Game Files tab (browse game.cpk, export files and pack members, save textures as PNG); Game Data tables
+  export to CSV and import back as table edits.
+- `psu.dds` (DDS and PNG, numpy only), `psu.textures`, `psu.lod`.
+- Suite fix: Situation Battle stat rows (unit / weapon levels 50+) are never sold. A situation's Lv99 weapon rows
+  were copied with their normal level's shop flag and prices, so the Recycle Ticket shop offered Lv99 weapons and
+  the game crashed opening the shop when its lineup drew one.
+
+- The server suite moved into PublicSupplyUnion (`psu_suite`, docs/SUITE.md); same app, builds the same data patch
+  and launcher files byte for byte.
+- Retarget any animation onto a suit (PSU > Motions > Retarget animation): any armature Blender imports, bones
+  matched automatically (Mixamo / HumanIK, Unreal, 3ds Max Biped, CMU BVH ...), converted exactly as the server would,
+  previewed, and exported into the motion bank. Save motion file for the server's motionImports.
+- `psu.motion.retarget`: the first custom unit's motion converter, generalised to any source (motion files, PS2
+  YANM); the same output as before for the existing imports (byte-identical).
+
+Not ported from the studio: its map and terrain editors (no server or game test for custom maps yet), and its
+whole-file exports (a full datadownload, language and palette files) and boot version change, which would
+overwrite the server's own data: the suite and the server's events pipeline stay the one place units are
+registered.
+
 ## 0.1.2 (2026-12-10)
 
 - The game is found through its Steam app manifest (any library), and the launcher's stub file by pattern.

@@ -1,0 +1,419 @@
+"""animbank.py - copy body motions from one suit's animation bank to another's (retargeted by bone name).
+
+A suit's motions live in game.cpk unit/ms/cmn_anim/<bank>_anim.fpk (bank = unit_view_param ユニットアニメ, e.g. Pixy
+ms_016, Efreet Nacht ms_056). Clip names are <category letter><0|1>_<action>_<dir><n>_<un|ln>_anim.bin; the letter is
+the weapon's アニメカテゴリ (a=0 ... k=10, o=14, q=16, x=23), un = upper body, ln = lower body. A weapon whose category
+has no clips in the suit's bank plays no motion (why the Pixy's Cold Kunai did nothing).
+
+Formats (all little-endian, found 2026-12-08):
+  FPK      "FPK\\0", u32 count, u32 0x10, u32 data start; entries of 0x50: name[0x40], u32 offset (from data start),
+           u32 size, u32 size padded to 16, u32 0. Entries sorted by name.
+  _skel    "BFSKELH"; 0x30 u64 name block, 0x38 u64 parent table (s16 per bone), 0x40 u32 bone count; bone records
+           of 0x60 from 0x90 (local matrix at +0x20, translation in its last row at +0x50). Name block: "STROS"
+           header, u64 +0x20 strings start, u64 +0x28 a sorted table of (u32 string offset, u32 bone); strings are
+           stored byte-reversed in 8-byte words.
+  _anim    "BFANIMH"; 0x18 u64 file size, 0x28 u64 track records, 0x30 u64 key data, 0x40 u32 bone count, 0x44 u32
+           track count; 0x90 one u16 per skeleton bone: track index (low 13 bits, 0x1fff = none) + flags (0x2000
+           keyed, 0x4000 ...). Track record (0x50): u32 flags, u16 parent bone (root 0xffff), u16 0, rotation xyz (degrees), translation
+           xyz, scale xyz, pad, 8 x (u16 key start, u16 key count) into the key data (slots 0-2 rotation, 3-5
+           translation, 6-7 more). Key data offsets are relative, so tracks and data move freely.
+  key data (2026-12-09, from ms_001 a0_walk_fa0_ll): each track slot (u16 start in 16-byte units from the key data,
+           u16 count) is one scalar curve of 6-byte keys: u16 frame, half value, half slope (Hermite). Used slots:
+           0, 1 on rotating bones (flags 0xffe00000; values in degrees, the record's rotation is the rest), 2, 3, 4 =
+           translation x, y, z (flags 0xff600000, e.g. leftlegvector / rightlegvector / jointroot). Rotation tracks
+           only ever use slots 0 and 1 (how a third axis is stored: unknown). The legs are IK: the leg-vector
+           targets carry the walk, the leg bones barely rotate. Track flags low bits sometimes 0x201 / 0x804 / 0xe07.
+  _has_anim an inner FPK ("FPK\\0", u32 0, u32 count, u32 entry start, u32 data start; entries of 0x28: name[0x20],
+           u32 offset, u32 size) with 0x100 bytes per clip: one channel-mask byte per bone (0x02 rotation, 0x04/08/10
+           translation x/y/z). Nearly every clip shares one of 2-3 masks.
+
+Retargeting: every target bone gets the source track of the bone with the same name (none: no track, the bone
+keeps its pose); the track's parent is the target's; a translation that the clip does not animate takes the target
+skeleton's own bind translation, so the receiving suit keeps its proportions. Bones the target lacks are dropped.
+
+    python tools/animbank.py list efn_00                          # categories / clips in a suit's bank
+    python tools/animbank.py copy efn_00 pxy_00 k <out.fpk>       # copy every k* clip (k0_, k1_), write the bank
+Delivery: upsteam002/unit/ms/cmn_anim/<bank>_anim.fpk through the launcher (newweapons.wanted, events.json
+animCopies). UNTESTED in game: whether the game reads banks from upsteam002, and how the retargeted clips look.
+"""
+import json
+import os
+import struct
+import sys
+
+from .workspace import TOOLS as ROOT_TOOLS
+
+from . import gamecpk as G
+
+CATEGORY_LETTERS = "abcdefghijklmnopqrstuvwx"  # アニメカテゴリ 0 = a ... 23 = x
+
+
+def bank_path(bank):
+    return f"unit/ms/cmn_anim/{bank}_anim.fpk"
+
+
+# ---------------------------------------------------------------- FPK
+def fpk_read(b):
+    assert b[:4] == b"FPK\0", "not an FPK"
+    n, hsz, dstart = struct.unpack_from("<III", b, 4)
+    out = {}
+    for i in range(n):
+        o = 0x10 + i * 0x50
+        name = b[o:o + 0x40].split(b"\0")[0].decode()
+        off, size = struct.unpack_from("<II", b, o + 0x40)
+        out[name] = b[dstart + off:dstart + off + size]
+    return out
+
+
+def fpk_write(files, keep_order=False, align=16):
+    """keep_order: entries in the dict's order (paint packs: <model>_model.bfccbin must stay first, the game
+    seems to read it as entry 0: viewing the Scopedog with a re-sorted pack crashed the game in a memmove,
+    2026-12-09); align: entry and data-start alignment
+    (paint packs use 0x100)."""
+    names = list(files) if keep_order else sorted(files, key=str.upper)  # unit_defcol.fpk: gm__00 after gmg_00
+    dstart = (0x10 + 0x50 * len(names) + align - 1) & ~(align - 1)
+    head, data = bytearray(b"FPK\0" + struct.pack("<III", len(names), 0x10, dstart)), bytearray()
+    for n in names:
+        b = files[n]
+        padded = (len(b) + align - 1) & ~(align - 1)
+        ent = n.encode().ljust(0x40, b"\0")
+        assert len(ent) == 0x40, n
+        head += ent + struct.pack("<IIII", len(data), len(b), padded, 0)
+        data += b + bytes(padded - len(b))
+    return bytes(head.ljust(dstart, b"\0") + data)
+
+
+def has_anim_read(b):
+    n, eo, do = struct.unpack_from("<III", b, 8)
+    out = []
+    for i in range(n):
+        o = eo + i * 0x28
+        name = b[o:o + 0x20].split(b"\0")[0].decode()
+        off, size = struct.unpack_from("<II", b, o + 0x20)
+        out.append((name, b[do + off:do + off + size]))
+    return out
+
+
+def has_anim_write(entries):
+    """entries [(name, 0x100 bytes)] in the order given (the game's files keep names sorted, '' last)."""
+    eo = 0x14
+    do = eo + 0x28 * len(entries)
+    head, data = bytearray(b"FPK\0" + struct.pack("<IIII", 0, len(entries), eo, do)), bytearray()
+    for name, d in entries:
+        head += name.encode().ljust(0x20, b"\0") + struct.pack("<II", len(data) if d else 0, len(d))
+        data += d
+    return bytes(head + data)
+
+
+# ---------------------------------------------------------------- skeleton
+class Skel:
+    def __init__(self, b):
+        assert b[:7] == b"BFSKELH", "not a skeleton"
+        self.n = nb = struct.unpack_from("<I", b, 0x40)[0]
+        po = struct.unpack_from("<Q", b, 0x38)[0]
+        self.parent = list(struct.unpack_from(f"<{nb}h", b, po))
+        so = struct.unpack_from("<Q", b, 0x30)[0]
+        start = so + struct.unpack_from("<Q", b, so + 0x20)[0]
+        tab = so + struct.unpack_from("<Q", b, so + 0x28)[0]
+        self.names = [None] * nb
+        for i in range(nb):
+            off, bone = struct.unpack_from("<II", b, tab + 8 * i)
+            o, s = start + off, b""
+            while True:
+                w = b[o:o + 8][::-1]
+                if b"\0" in w:
+                    s += w.split(b"\0")[0]
+                    break
+                s, o = s + w, o + 8
+            self.names[bone] = s.decode()
+        # a name can repeat (Marasai: Root|Root ...): bones are matched by (name, n-th time it appears)
+        self.key, seen = [], {}
+        for n in self.names:
+            k = n.split("|")[0].lower()  # some skeletons store Maya paths: "Ef_muzzle_00|Root|...|Ef_muzzle_00"
+            self.key.append((k, seen.get(k, 0)))
+            seen[k] = seen.get(k, 0) + 1
+        self.index = {k: i for i, k in enumerate(self.key)}
+        self.bind_t = [struct.unpack_from("<3f", b, 0x90 + 0x60 * i + 0x50) for i in range(nb)]
+
+
+# ---------------------------------------------------------------- clips
+def retarget(clip, src, dst, keep_lengths=True):
+    """A clip made for skeleton src, rebuilt for skeleton dst."""
+    assert clip[:7] == b"BFANIMH", "not a clip"
+    nb, nt = struct.unpack_from("<II", clip, 0x40)
+    assert nb == src.n, f"clip has {nb} bones, skeleton {src.n}"
+    to, do = struct.unpack_from("<QQ", clip, 0x28)
+    assert do == to + 0x50 * nt
+    bmap = struct.unpack_from(f"<{nb}H", clip, 0x90)
+    tracks, newmap = [], []
+    for j in range(dst.n):
+        i = src.index.get(dst.key[j])
+        e = bmap[i] if i is not None else 0x1FFF
+        t = e & 0x1FFF
+        if t == 0x1FFF or t >= nt:
+            newmap.append(0x1FFF)
+            continue
+        rec = bytearray(clip[to + 0x50 * t:to + 0x50 * (t + 1)])
+        struct.pack_into("<H", rec, 4, dst.parent[j] & 0xFFFF)  # u16 parent (root: 0xffff), u16 0
+        keys = struct.unpack_from("<16H", rec, 0x30)
+        if keep_lengths and not any(keys[2 * s + 1] for s in (3, 4, 5)):
+            struct.pack_into("<3f", rec, 20, *dst.bind_t[j])
+        newmap.append((e & ~0x1FFF) | len(tracks))
+        tracks.append(bytes(rec))
+    hdr = bytearray(clip[:0x90])
+    mapb = struct.pack(f"<{dst.n}H", *newmap)
+    nto = (0x90 + len(mapb) + 15) & ~15
+    ndo = nto + 0x50 * len(tracks)
+    out = hdr + mapb + bytes(nto - 0x90 - len(mapb)) + b"".join(tracks) + clip[do:]
+    struct.pack_into("<Q", out, 0x18, len(out))
+    struct.pack_into("<QQ", out, 0x28, nto, ndo)
+    struct.pack_into("<II", out, 0x40, dst.n, len(tracks))
+    return bytes(out)
+
+
+_DATA = []
+
+
+def bank_of(unit, data=None, new_units=None):
+    """unit code -> bank name (unit_view_param UNIQUE ユニットアニメ, keyed by fnv1(code)). new_units: events.json
+    newUnits, for a new suit (its look's ユニットアニメ, else its donor's bank)."""
+    for u in new_units or ():
+        if u.get("code") == unit:
+            return (u.get("look") or {}).get("ユニットアニメ") or bank_of(u["from"], data)
+    from . import columns as C
+    from . import suite_data
+    if data is None:
+        if not _DATA:
+            _DATA.append(suite_data.PatchData())
+        data = _DATA[0]
+    d = data
+    h = d.header("unit_view_param.bin", "UNIQUE")
+    col = h.index("ユニットアニメ")
+    for r in d.rows("unit_view_param.bin", "UNIQUE"):
+        if r[0] == C.fnv1(unit):
+            return r[col]
+    raise ValueError(f"{unit}: no animation bank")
+
+
+def is_clip(name):
+    return name.endswith("_anim.bin") and not name.endswith("_has_anim.bin")
+
+
+def clip_names(bank_files, prefixes):
+    return sorted(n for n in bank_files if is_clip(n) and n.startswith(tuple(prefixes)))
+
+
+def copy_clips(dst_bank, src_bank, prefixes, keep_lengths=True, replace=False, rename=None, supersede=False):
+    """dst/src: {name: bytes} of the two banks. -> (new dst bank files, copied names, skipped names).
+    rename {source prefix: target prefix}: store a clip under another name, e.g. one suit's counter
+    x0_dfnd_fj (its melee weapon's anim type j) as x0_dfnd_fc for a suit whose melee weapon has anim type c.
+    supersede: a copied clip also removes the target's clip of the same base and body half that differs only in
+    looping (copying a ground idle a?_base_fa0_ln over the space set drops the space a?_base_fa0_ll, so the game
+    can't pick the old one)."""
+    sb, db = src_bank, dict(dst_bank)
+    sname = next(n for n in sb if n.endswith("_skel.bin"))
+    dname = next(n for n in db if n.endswith("_skel.bin"))
+    hname = next(n for n in db if n.endswith("_has_anim.bin"))
+    shname = next(n for n in sb if n.endswith("_has_anim.bin"))
+    src, dst = Skel(sb[sname]), Skel(db[dname])
+    smask = dict(has_anim_read(sb[shname]))
+    dmask_list = has_anim_read(db[hname])
+    dmask = dict(dmask_list)
+    copied, skipped = [], []
+    for sn in clip_names(sb, prefixes):
+        n = next((t + sn[len(f):] for f, t in (rename or {}).items() if sn.startswith(f)), sn)
+        if n in db and not replace:
+            skipped.append(n)
+            continue
+        db[n] = retarget(sb[sn], src, dst, keep_lengths)
+        key, skey = n[:-len("_anim.bin")], sn[:-len("_anim.bin")]
+        if supersede and len(key) > 3 and key[-3] == "_" and key[-2] in "ul" and key[-1] in "ln":
+            other = key[:-1] + ("n" if key[-1] == "l" else "l")
+            if other + "_anim.bin" in db and other + "_anim.bin" not in copied:
+                del db[other + "_anim.bin"]
+                dmask.pop(other, None)
+                dmask_list = [e for e in dmask_list if e[0] != other]
+        # the target mask: the one the target uses for a clip that shares the source clip's mask
+        twin = next((k for k, v in smask.items() if v == smask.get(skey) and k in dmask and k != key), None)
+        mask = dmask[twin] if twin else next(iter(dmask.values()))
+        if key not in dmask:
+            dmask_list.append((key, mask))
+        dmask[key] = mask
+        copied.append(n)
+    empty = [e for e in dmask_list if e[0] == ""]
+    named = sorted(((k, dmask[k]) for k, _ in dmask_list if k), key=lambda e: e[0])
+    db[hname] = has_anim_write(named + empty)
+    return db, copied, skipped
+
+
+def transplant(src_unit, dst_unit, prefixes, idx=None, keep_lengths=True, base=None):
+    """-> (bank name, new bank .fpk bytes, copied, skipped). base: the target bank's files to add to (default the
+    game's own)."""
+    idx = idx or G.index()
+    sbank, dbank = bank_of(src_unit), bank_of(dst_unit)
+    sb = fpk_read(G.read(bank_path(sbank), idx=idx, overrides=False))
+    db = base or fpk_read(G.read(bank_path(dbank), idx=idx, overrides=False))
+    db, copied, skipped = copy_clips(db, sb, prefixes, keep_lengths)
+    return dbank, fpk_write(db), copied, skipped
+
+
+def new_banks(new_units, idx, data=None):
+    """{bank: donor bank} for the motion banks new suits name in look ユニットアニメ that the game does not have
+    (a suit's own bank, so its motions can change without touching the donor's: ms_001 is shared by 27 suits)."""
+    out = {}
+    for u in new_units or ():
+        b = (u.get("look") or {}).get("ユニットアニメ")
+        if b and bank_path(b) not in idx:
+            out.setdefault(b, bank_of(u["from"], data))
+    return out
+
+
+def seed_bank(bank, donor, idx):
+    """A new bank's files: the donor bank's, with its <bank>_skel.bin / <bank>_has_anim.bin renamed."""
+    f = fpk_read(G.read(bank_path(donor), idx=idx, overrides=False))
+    return {(bank + n[len(donor):] if n.startswith(donor + "_") and not is_clip(n) else n): b for n, b in f.items()}
+
+
+MODELS = os.path.join(os.path.dirname(ROOT_TOOLS), "data", "models")
+
+
+LEGACY_PS2 = os.path.join(os.path.expanduser("~"), "Downloads", "VOTOMS PS2", "_extract")  # first unit's disc extract
+
+
+def motion_source(spec):
+    """A motionImports "source" -> a psu.motion.retarget Source.
+      {"kind": "file", "path": "<motion file .npz>", "bone_map": {...}}: saved from Blender (PSU > Motions > Save
+          motion file); a relative path is under the workspace's data/motions
+      {"kind": "ps2", "pack": "<.atp>", "motions": "<.mpc>", "model": "a000.ymp", "bone_map": {...}}: a PS2 disc extract
+      none: the first custom unit's PS2 extract (VOTOMS, ~/Downloads/VOTOMS PS2/_extract), its AT model and bone map"""
+    spec = spec or {"kind": "ps2", "pack": os.path.join(LEGACY_PS2, "at", "000_0.atp"),
+                    "motions": os.path.join(LEGACY_PS2, "motion", "at.mpc")}
+    if spec.get("kind") == "ps2":
+        from psu.motion.ps2 import Ps2Source
+        return Ps2Source(spec["pack"], spec["motions"], model=spec.get("model", "a000.ymp"),
+                         bone_map=spec.get("bone_map"))
+    if spec.get("kind") == "file":
+        from psu.motion.motionfile import MotionFile
+        path = spec["path"] if os.path.isabs(spec["path"]) else os.path.join(os.path.dirname(ROOT_TOOLS), "data",
+                                                                               "motions", spec["path"])
+        return MotionFile(path, bone_map=spec.get("bone_map"))
+    raise ValueError(f"motionImports source: unknown kind {spec.get('kind')!r} (file or ps2)")
+
+
+def bank_joints(bank, new_units):
+    """{bone name: local translation} for a new suit's own bank when its model was built outside the game with moved
+    joints (data/models/<model>/joints.json, written by the model builder), else {}."""
+    for u in new_units or ():
+        look = u.get("look") or {}
+        if look.get("ユニットアニメ") == bank and look.get("ユニットモデル"):
+            p = os.path.join(MODELS, look["ユニットモデル"], "joints.json")
+            if os.path.exists(p):
+                return json.load(open(p, encoding="utf-8"))
+    return {}
+
+
+def clip_set_lengths(clip, lengths):
+    """lengths {bone index: (x, y, z)}: those bones' static track translation (a track that animates translation
+    keeps its keys). Clips never animate limb translations (ms_001: none of 2405 do) and their static values equal
+    the skeleton's, so this gives the clip the skeleton's new lengths."""
+    if clip[:7] != b"BFANIMH":
+        return clip
+    b = bytearray(clip)
+    nb, nt = struct.unpack_from("<II", b, 0x40)
+    to = struct.unpack_from("<Q", b, 0x28)[0]
+    bmap = struct.unpack_from(f"<{nb}H", b, 0x90)
+    for i, t3 in lengths.items():
+        t = bmap[i] & 0x1FFF if i < nb else 0x1FFF
+        if t == 0x1FFF or t >= nt:
+            continue
+        o = to + 0x50 * t
+        keys = struct.unpack_from("<16H", b, o + 0x30)
+        if not any(keys[2 * s + 1] for s in (3, 4, 5)):
+            struct.pack_into("<3f", b, o + 20, *t3)
+    return bytes(b)
+
+
+def set_joints(files, joints, skel_files=None):
+    """A bank's (or an aim pack's) files with these bones ({name: local translation}) moved: in the skeleton and in
+    every clip. skel_files: the bank whose skeleton names the bones (an aim pack has none of its own)."""
+    sname = next(n for n in (skel_files or files) if n.endswith("_skel.bin"))
+    sb = (skel_files or files)[sname]
+    sk = Skel(sb)
+    lengths = {sk.index[(n.lower(), 0)]: tuple(t) for n, t in joints.items()
+               if (n.lower(), 0) in sk.index}  # model-only nodes (effect points, extras) have no bone
+    out = {n: (clip_set_lengths(c, lengths) if is_clip(n) else c) for n, c in files.items()}
+    if skel_files is None:
+        b = bytearray(sb)
+        for i, t in lengths.items():
+            struct.pack_into("<3f", b, 0x90 + 0x60 * i + 0x50, *t)
+        out[sname] = bytes(b)
+    return out
+
+
+def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
+    """events.json animCopies [{from, to, clips: [prefixes], replace, rename: {from prefix: to prefix}, supersede}]
+    -> ({bank: .fpk bytes}, [report lines]).
+    Copies into the same suit (or suits sharing a bank) stack in list order. New suits' own banks (new_banks) are
+    always built, copies or not."""
+    idx = idx or G.index()
+    files, report = {}, []  # game files are read without the game folder's loose overrides: those are our last output
+    seeds = new_banks(new_units, idx, data)
+
+    def bank(b):
+        if b not in files:
+            files[b] = (seed_bank(b, seeds[b], idx) if b in seeds
+                        else fpk_read(G.read(bank_path(b), idx=idx, overrides=False)))
+            joints = bank_joints(b, new_units) if b in seeds else {}
+            if joints:  # before any copy, so copied clips take the new lengths too (retarget keep_lengths)
+                files[b] = set_joints(files[b], joints)
+                report.append(f"{b}: joints of the built model ({', '.join(joints)})")
+        return files[b]
+
+    for b in seeds:
+        bank(b)
+        report.append(f"new bank {b}: a copy of {seeds[b]}")
+    for c in copies:
+        sbank, dbank = bank_of(c["from"], data, new_units), bank_of(c["to"], data, new_units)
+        bank(dbank)
+        sb = bank(sbank) if sbank in seeds else fpk_read(G.read(bank_path(sbank), idx=idx, overrides=False))
+        files[dbank], copied, skipped = copy_clips(files[dbank], sb, c["clips"], replace=c.get("replace", False),
+                                                   rename=c.get("rename"), supersede=c.get("supersede", False))
+        report.append(f"{c['from']} -> {c['to']} ({dbank}): {len(copied)} clips" +
+                      (f", {len(skipped)} kept (already there)" if skipped else ""))
+    if imports:  # events.json motionImports [{unit, clips: {game clip base: source clip}, source}] (psu.motion.retarget)
+        from psu.motion import retarget
+        sources = {}
+        for imp in imports:
+            b = bank_of(imp["unit"], data, new_units)
+            key = json.dumps(imp.get("source"), sort_keys=True)
+            if key not in sources:
+                sources[key] = motion_source(imp.get("source"))
+            files[b] = retarget.apply(bank(b), imp["clips"], sources[key], report,
+                                      joints=bank_joints(b, new_units) or None)
+    return {b: fpk_write(f) for b, f in files.items()}, report
+
+
+def categories(files):
+    """{category letter: clip count} of a bank."""
+    out = {}
+    for n in files:
+        if n.endswith("_anim.bin") and n[1] in "01" and n[2] == "_":
+            out[n[0]] = out.get(n[0], 0) + 1
+    return dict(sorted(out.items()))
+
+
+def main(argv):
+    if argv[:1] == ["list"] and len(argv) == 2:
+        bank = bank_of(argv[1])
+        files = fpk_read(G.read(bank_path(bank)))
+        print(bank, {f"{k} ({CATEGORY_LETTERS.index(k)})": v for k, v in categories(files).items()})
+    elif argv[:1] == ["copy"] and len(argv) == 5:
+        bank, b, copied, skipped = transplant(argv[1], argv[2], argv[3].split(","))
+        open(argv[4], "wb").write(b)
+        print(f"{bank}: {len(copied)} clips copied, {len(skipped)} already there -> {argv[4]}")
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

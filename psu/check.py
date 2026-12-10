@@ -235,7 +235,10 @@ def run(mod_dir, units=(), patch_path=None, archive=None):
 
     def local(path):
         p = os.path.join(mod_dir, path)
-        return open(p, "rb").read() if os.path.isfile(p) else None
+        if not os.path.isfile(p):
+            return None
+        with open(p, "rb") as f:
+            return f.read()
 
     def read(path):
         b = local(path)
@@ -295,6 +298,62 @@ def run(mod_dir, units=(), patch_path=None, archive=None):
                 continue
             check_model(rep, name, mdl, read(f"{base}/{name}/{name}_Vtx.bin") or b"",
                         read(f"{base}/{name}/{name}_Tex.bin"))
+    for kind in ("unit", "weapon"):
+        d = os.path.join(mod_dir, "color_change", "bfcc", kind)
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.endswith("_bfcc.fpk"):
+                    check_paint_pack(rep, f[:-len("_bfcc.fpk")], local(f"color_change/bfcc/{kind}/{f}"))
     if patch is not None:
         check_tables(rep, patch, units)
     return rep
+
+
+def check_paint_pack(rep, model, raw):
+    """color_change/bfcc/<kind>/<model>_bfcc.fpk: its binding names sets that exist, images decode, sizes agree"""
+    from . import dds
+    from .containers import fpk
+    topic = f"paint pack {model}"
+    try:
+        p = fpk.read(raw)
+    except ValueError as e:
+        rep.add("problem", topic, f"the pack does not parse: {e}")
+        return
+    names = p.names()
+    if not names or not names[0].endswith("_model.bfccbin"):
+        rep.add("problem", topic, "the first member must be <model>_model.bfccbin (the game reads the binding "
+                "first)")
+        return
+    b = p[names[0]]
+    n = int.from_bytes(b[:4], "little")
+    if len(b) != 4 + 3 * n:
+        rep.add("problem", topic, f"the binding is {len(b)} bytes; {n} materials need {4 + 3 * n}")
+        return
+    stem = names[0][:-len("_model.bfccbin")]
+    if stem != model:
+        rep.add("problem", topic, f"its members are named {stem}_..., the model is {model}: the game finds no "
+                "paint textures (rename them with the model)")
+    for k in range(n):
+        s = f"{b[5 + 2 * k]:02d}"
+        sizes, bad = {}, []
+        for role in ("col", "gloss", "chg_n2"):
+            m = f"{stem}_{s}_{role}.DDS"
+            if m not in p:
+                bad.append(f"{m} is missing")
+                continue
+            try:
+                w, h, fmt, _ = dds.info(p[m])
+                if len(p[m]) < dds.size_of(p[m]):
+                    bad.append(f"{m} is cut short")
+                sizes[role] = (w, h, fmt)
+            except ValueError as e:
+                bad.append(f"{m}: {e}")
+        if bad:
+            rep.add("problem", topic, f"texture set {s}: images missing or broken (black or garbage paint)", bad)
+        want = {"col": b"DXT5", "gloss": b"DXT5", "chg_n2": b"RGBA"}
+        odd = [f"{r}: {f.decode()}, the game uses {want[r].decode()}" for r, (_, _, f) in sizes.items() if f != want[r]]
+        if odd:
+            rep.add("warning", topic, f"texture set {s}: formats the game's own sets don't use", odd)
+        if len({(w, h) for w, h, _ in sizes.values()}) > 1:
+            rep.add("warning", topic, f"texture set {s}: its images differ in size (the game's own sets never do; "
+                    "untested in game)", [f"{r}: {w}x{h}" for r, (w, h, _) in sizes.items()])

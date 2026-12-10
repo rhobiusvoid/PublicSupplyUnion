@@ -23,26 +23,30 @@ def check_name(source, new):
         raise ValueError(f"The new name must be as long as {source!r}")
 
 
-def model_files(archive, source, model, new=None, kind="unit"):
+def model_files(archive, source, model, new=None, kind="unit", changed=None):
     """{game path: bytes} for model (a psu.model.Model of `source`, possibly edited) under the name `new`
-    (default: source, i.e. replacing the stock suit's look)."""
+    (default: source, i.e. replacing the stock suit's look). changed: {stock game path: bytes} of edited
+    companions (the _Tex.bin, the paint pack: psu.textures.Textures.files()), renamed along with the rest."""
     new = new or source
     check_name(source, new)
+    changed = changed or {}
     base, nbase = f"{kind}/ms/{source}/{source}", f"{kind}/ms/{new}/{new}"
     if new != source:
         model.rename(source, new)
     mdl, vtx = model.to_bytes()
     out = {nbase + "_Mdl.bin": mdl, nbase + "_Vtx.bin": vtx}
-    if new != source:
-        for suffix in COMPANIONS:
-            if base + suffix in archive:
-                out[nbase + suffix] = archive.read_stock(base + suffix)
-        pack_path = f"color_change/bfcc/{kind}/{source}_bfcc.fpk"
-        if pack_path in archive:
-            p = fpk.read(archive.read_stock(pack_path))
+    for suffix in COMPANIONS:
+        if base + suffix in changed:
+            out[nbase + suffix] = changed[base + suffix]
+        elif new != source and base + suffix in archive:
+            out[nbase + suffix] = archive.read_stock(base + suffix)
+    pack_path = f"color_change/bfcc/{kind}/{source}_bfcc.fpk"
+    if pack_path in changed or (new != source and pack_path in archive):
+        p = fpk.read(changed.get(pack_path) or archive.read_stock(pack_path))
+        if new != source:
             for name in p.names():
                 p.rename(name, name.replace(source, new))
-            out[f"color_change/bfcc/{kind}/{new}_bfcc.fpk"] = p.to_bytes()
+        out[f"color_change/bfcc/{kind}/{new}_bfcc.fpk"] = p.to_bytes()
     return out
 
 

@@ -64,6 +64,9 @@ def _image(archive, model, tex_set, kind="col"):
     img = bpy.data.images.load(out, check_existing=True)
     if kind != "col":
         img.colorspace_settings.name = "Non-Color"
+    if "psu_texture" not in img:
+        from .textures import tag
+        tag(img, model, tex_set, kind)
     return img
 
 

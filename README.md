@@ -4,19 +4,26 @@ Modding tools for a certain 6v6 game: a way to make a
 custom unit, whether a kitbash or refit of suits already in the game or an outsider such as a Patlabor or a
 Scopedog, without re-learning the engine's traps each time.
 
-**Version 0.1.2: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
+**Version 0.2.0: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
 report problems as in [docs/REPORTING.md](docs/REPORTING.md); limits in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md);
 the plan in [docs/DESIGN.md](docs/DESIGN.md).
 
-What 0.1 does (Blender add-on, PSU tab in the 3D view sidebar):
+What it does (Blender add-on, PSU tab in the 3D view sidebar):
 
 - **Import** any stock suit from your own game install: armature, meshes with the game's colours, weapons, melee
   hit shapes, motions (each one an Action, described in plain words).
-- **Export** edited meshes (full and middle distance) and edited motions back to game files, replacing a suit's look or as a new model with a `unit.json` for
-  the server admin. Untouched parts keep the game's exact bytes.
+- **Export** edited meshes and edited motions back to game files, replacing a suit's look or as a new model with
+  a `unit.json` for the server admin. Untouched parts keep the game's exact bytes. The middle-distance model gets
+  your edits and the far model is rebuilt from them (simplified, painted from a small copy of the suit's textures).
+- **Textures**: paint the colour maps in Blender, or save any texture (colour, gloss, paint regions, bump) as PNG
+  and replace it from a PNG; export writes them in the game's formats.
 - **Check** any mod folder for the problems the first custom unit ran into, explained in plain words.
 - **Server data from the server**: unit codes, motion banks, weapons and melee tables come from the game server
   your PMU launcher uses, kept up to date automatically.
+- **Retarget animation**: any animation Blender can import, matched to the suit's bones and converted the way
+  the server builds it.
+- **The server suite** (`python -m psu_suite`, [docs/SUITE.md](docs/SUITE.md)): the editing app for a server
+  workspace, with a game-file browser and CSV export / import of any table.
 - **Report a problem**: a text file with your setup and the log, ready to send.
 
 Download the add-on zip from Releases, or build it with `python tools/build_addon.py` (-> `dist/`).
@@ -38,6 +45,11 @@ out of order or reading arcs of the wrong type.
     python -m psu clip a1_base_fa0_ll
 
 says what a clip name means ("idle, forward a0, space, stance a, lower body, looping").
+
+    python -m psu files zk2 bfcc                      # search the game's file paths
+    python -m psu extract <game path> ... --out <folder>
+    python -m psu textures zk2_00 --out <folder>      # every texture of a suit as PNG
+    python -m psu textures zk2_00 --replace 00 col my_col.png --mod <mod folder> --far
 
 ## Run the tests
 

@@ -43,7 +43,13 @@ def parse(name):
 def describe(name):
     p = parse(name)
     if not p:
-        return name
+        q = parse(name + "_un")  # a clip base (a0_walk_fa0): every half of it
+        if not q:
+            return name
+        act = ACTIONS.get(q["action"], q["action"] + "?")
+        d = q["direction"].lstrip("_")
+        where = DIRECTIONS.get(d[:1], d[:1]) + (f" {d[1:]}" if len(d) > 1 else "")
+        return f"{act}, {where}, {'space' if q['space'] else 'ground'}, stance {q['stance']}"
     act = ACTIONS.get(p["action"], p["action"] + "?")
     d = p["direction"].lstrip("_")
     where = DIRECTIONS.get(d[:1], d[:1]) + (f" {d[1:]}" if len(d) > 1 else "")

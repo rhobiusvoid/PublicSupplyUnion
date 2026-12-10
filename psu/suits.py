@@ -47,6 +47,19 @@ def catalogue(patch=None, archive=None):
     return sorted(out, key=lambda e: e["unit"])
 
 
+def server_names(patch=None):
+    """(models, banks) the server's data patch gives units: custom ones too (e.g. sdg_00, ms_768), which are not
+    in the installed game. Empty without a data patch."""
+    try:
+        patch = patch or cpk.PatchArchive()
+        view = tables.read(patch.read("unit_view_param.bin"))["UNIQUE"]
+    except (FileNotFoundError, KeyError, ValueError, OSError):
+        return set(), set()
+    cm, ca = view.col("ユニットモデル"), view.col("ユニットアニメ")
+    return ({r[cm] for r in view.rows if r[cm] not in ("", "-")},
+            {r[ca] for r in view.rows if r[ca] not in ("", "-")})
+
+
 def models(archive=None):
     """Every suit model in the installed game (unit/ms/<model>/<model>_Mdl.bin)."""
     archive = archive or cpk.game()

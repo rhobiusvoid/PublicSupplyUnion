@@ -47,7 +47,7 @@ are in their own collections in the Outliner.
 
 1. Edit the **full-detail** meshes (Detail 0): move, sculpt, delete, add geometry. Keep the vertex groups: each
    is a bone of the suit, and a vertex follows up to 4 of them. Export copies your edits into the middle-distance
-   model too; the far model stays stock.
+   model too, and rebuilds the far model from them (**Rebuild the far model**, on by default).
    Motions: pose bones in an imported motion's action and keyframe them. Export writes the changed bones back into
    that clip (only edits to motions that exist; their names say which clip they are).
 2. To add a part: make a mesh, give it one of the suit's own materials (`zk2_00:zk2_00_00_cgfxShader` ...),
@@ -66,6 +66,31 @@ are in their own collections in the Outliner.
 5. Look at the result: set that folder as **Mod folder to view** and import the model again.
 6. Send the folder to the server admin to test in game.
 
+## 3a. Textures
+
+PSU > **Textures** lists the suit's texture sets (which ones the full-detail, middle and far models use).
+
+- The colour maps are on the suit's materials: paint them in Texture Paint mode. Export notices the change.
+- For any image of a set (Colour, Gloss, Paint regions, Bump): the arrow button saves it as PNG, the folder button
+  takes a PNG in its place (the X goes back to the game's). Keep sizes the same within a set.
+- **Paint regions** (`chg_n2`): its alpha says which paint region each texel belongs to (the colours players
+  choose). Keep the values it already uses; alpha 0 means no paint, the colour map shows as it is.
+- **Bump** is the game's packed kind: red = normal x, green = surface detail, blue = 255, alpha = normal y.
+- The far model's set is made at export from the others, so leave it alone.
+
+## 3b. Use animation from elsewhere
+
+PSU > Motions > **Retarget animation**:
+
+1. Import any animated armature into Blender (File > Import: FBX from Mixamo, BVH, glTF ...), or another suit
+   with PSU (its motions then work on this one).
+2. **Source**: that armature; **Action**: its animation; **Suit motion**: the suit's motion it replaces (type
+   `walk`, `run`, `base` ...). The game only plays motions it asks for by name, so you replace one.
+3. Options: **Loop: use its cycle** for walks and runs that start from standing; **Source arms** off keeps the
+   weapon aim; **Plant feet** places the feet where the source's are.
+4. **Retarget onto suit**: the result plays on the suit. Export writes it into the motion bank.
+5. **Save motion file** gives the server admin a file for the server's motionImports instead.
+
 ## 4. Check a mod folder
 
 **Check a mod folder** runs the checker on any folder laid out like the game's and writes `psu_check.txt` into it.
@@ -78,11 +103,11 @@ silently swap, a texture table that points at the wrong place, melee rows the ga
 log, with your user name removed) to `Documents/PSU mods/reports` and opens that folder. Send it, with a
 screenshot if you can, in the server's modding channel. See [REPORTING.md](REPORTING.md).
 
-## Known limits (0.1)
+## Known limits (0.2)
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The big ones: walks and runs look stiff-legged in Blender (the game's leg IK
-is not simulated yet); melee hit shapes are our reading of the tables; the far-distance model stays stock; new parts
-must use the suit's own texture sets; motion export edits existing motions only.
+is not simulated yet); melee hit shapes are our reading of the tables; textures and rebuilt far models are untested
+in game; new parts must use the suit's own texture sets; motion export edits existing motions only.
 
 ## Building the add-on yourself
 
