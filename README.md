@@ -1,6 +1,6 @@
 # PublicSupplyUnion
 
-Modding tools for Mobile Suit Gundam Battle Operation 2 on the Public Military Union server: a way to make a
+Modding tools for a certain 6v6 game: a way to make a
 custom unit, whether a kitbash or refit of suits already in the game or an outsider such as a Patlabor or a
 Scopedog, without re-learning the engine's traps each time.
 
