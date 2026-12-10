@@ -4,7 +4,7 @@ Modding tools for a certain 6v6 game: a way to make a
 custom unit, whether a kitbash or refit of suits already in the game or an outsider such as a Patlabor or a
 Scopedog, without re-learning the engine's traps each time.
 
-**Version 0.1.0: first community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
+**Version 0.1.1: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
 report problems as in [docs/REPORTING.md](docs/REPORTING.md); limits in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md);
 the plan in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -15,6 +15,8 @@ What 0.1 does (Blender add-on, PSU tab in the 3D view sidebar):
 - **Export** edited meshes (full and middle distance) and edited motions back to game files, replacing a suit's look or as a new model with a `unit.json` for
   the server admin. Untouched parts keep the game's exact bytes.
 - **Check** any mod folder for the problems the first custom unit ran into, explained in plain words.
+- **Server data from the server**: unit codes, motion banks, weapons and melee tables come from the game server
+  your PMU launcher uses, kept up to date automatically.
 - **Report a problem**: a text file with your setup and the log, ready to send.
 
 Download the add-on zip from Releases, or build it with `python tools/build_addon.py` (-> `dist/`).

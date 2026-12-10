@@ -73,16 +73,103 @@ _PATCH_GUESSES = (
 )
 
 
+SERVER_PORT = 8443  # the Public Military Union server's HTTPS port (the game and the launcher use it too)
+STUB_INI = "gbo2_stub.ini"  # written into the game folder by the PMU launcher: [stub] server=<address>
+
+
+def server_address():
+    """The game server to fetch the data patch from: PSU_SERVER, settings key "server", else the address the PMU
+    launcher wrote into the game folder. "host", "host:port" or a full http(s) address -> base URL, or None."""
+    v = os.environ.get("PSU_SERVER") or _settings().get("server")
+    if not v:
+        try:
+            with open(os.path.join(game_dir(), STUB_INI), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    k, _, val = line.partition("=")
+                    if k.strip().lower() == "server" and val.strip():
+                        v = val.strip()
+                        break
+        except (OSError, FileNotFoundError):
+            return None
+    if not v:
+        return None
+    v = v.strip().rstrip("/")
+    if v.startswith(("http://", "https://")):  # a full address (tests, or a server behind a proxy)
+        return v
+    host, _, port = v.rpartition(":") if v.count(":") == 1 else (v, "", "")
+    return f"https://{host}:{port}" if port.isdigit() else f"https://{v}:{SERVER_PORT}"
+
+
+_FETCHED = {}  # one fetch per run: {"path": ..., "status": ...}
+
+
+def server_patch_status():
+    return _FETCHED.get("status", "")
+
+
+def fetch_server_patch(force=False, timeout=30):
+    """Download the server's current data patch (GET /launcher/datadownload) into the cache; only when it changed
+    (ETag). -> the cached file's path, or None (no server known and nothing cached). A server that cannot be reached
+    leaves the last copy in use."""
+    if "path" in _FETCHED and not force:
+        return _FETCHED["path"]
+    import ssl
+    import urllib.error
+    import urllib.request
+    path = os.path.join(cache_dir(), "server_patch.json")
+    tag_path = path + ".etag"
+    have = os.path.isfile(path)
+    addr = server_address()
+    if addr is None:
+        _FETCHED.update(path=path if have else None,
+                        status="server patch: cached copy" if have else "")
+        return _FETCHED["path"]
+    req = urllib.request.Request(addr + "/launcher/datadownload",
+                                 headers={"User-Agent": "PublicSupplyUnion"})
+    if have and os.path.isfile(tag_path):
+        with open(tag_path, encoding="utf-8") as f:
+            req.add_header("If-None-Match", f.read().strip())
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False  # the server's certificate is its own (as for the launcher)
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            body, tag = r.read(), r.headers.get("ETag", "")
+        if not body.lstrip().startswith(b"{"):
+            raise ValueError("the server's reply is not a data patch")
+        with open(path + ".part", "wb") as f:
+            f.write(body)
+        os.replace(path + ".part", path)
+        with open(tag_path, "w", encoding="utf-8") as f:
+            f.write(tag)
+        status = "server patch: downloaded (updated)"
+    except urllib.error.HTTPError as e:
+        status = "server patch: up to date" if e.code == 304 else f"server patch: server answered {e.code}"
+    except (OSError, ValueError) as e:
+        status = f"server patch: server not reachable ({e.__class__.__name__})"
+    _FETCHED.update(path=path if os.path.isfile(path) else None,
+                    status=status + ("" if os.path.isfile(path) or "up to date" in status else ", none cached"))
+    return _FETCHED["path"]
+
+
 def patch_path():
-    """The server's data patch (datadownload JSON): PSU_PATCH, settings key "patch", or the Public Military Union
-    server checkout next to this one."""
-    cands = [os.environ.get("PSU_PATCH"), _settings().get("patch")] + list(_PATCH_GUESSES)
+    """The server's data patch (datadownload JSON): PSU_PATCH, settings key "patch", the server's current patch
+    (fetched from the game server the PMU launcher set up, cached), or the server checkout next to this one."""
+    cands = [os.environ.get("PSU_PATCH"), _settings().get("patch")]
     for c in cands:
         if c and os.path.isfile(c):
             return c
+    if os.environ.get("PSU_NO_SERVER") != "1":
+        c = fetch_server_patch()
+        if c:
+            return c
+    for c in _PATCH_GUESSES:
+        if os.path.isfile(c):
+            return c
     raise FileNotFoundError(
-        "Could not find the server's data patch (datadownload.json). Set PSU_PATCH, or put "
-        f"{{\"patch\": \"...\"}} in {os.path.join(cache_dir(), 'settings.json')}.")
+        "Could not find the server's data patch. It is downloaded from the game server the PMU launcher set up "
+        f"(its address is in the game folder's {STUB_INI}); or set PSU_PATCH / PSU_SERVER, or put "
+        f"{{\"patch\": \"...\"}} or {{\"server\": \"...\"}} in {os.path.join(cache_dir(), 'settings.json')}.")
 
 
 def game_dir():

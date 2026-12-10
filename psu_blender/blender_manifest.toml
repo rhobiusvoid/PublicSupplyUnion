@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "psu_blender"
-version = "0.1.0"
+version = "0.1.1"
 name = "PublicSupplyUnion"
 tagline = "View and build Gundam Battle Operation 2 suits from your own game install"
 maintainer = "PublicSupplyUnion"

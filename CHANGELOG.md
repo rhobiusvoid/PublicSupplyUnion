@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2026-12-10)
+
+- The server's data patch now comes from the game server itself: the add-on reads the address the PMU launcher
+  wrote into the game folder, downloads `/launcher/datadownload` once, and afterwards only when the server's copy
+  changed. Works offline from the last copy. Preferences: **Game server** (optional address), **Get the server's
+  latest data**. A local file still overrides it (**Data patch file**).
+
 ## 0.1.0 (2026-12-10): first community test release
 
 - Blender add-on (PSU tab): import any stock suit with its armature, meshes and colours, weapons (in hand and

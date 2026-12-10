@@ -73,6 +73,7 @@ _CATALOGUE = []
 def catalogue():
     if not _CATALOGUE:
         _CATALOGUE.extend(lib("suits").catalogue())
+        LOG.info("catalogue: %d suits; %s", len(_CATALOGUE), lib("config").server_patch_status() or "no server patch")
     return _CATALOGUE
 
 
@@ -83,7 +84,8 @@ def _apply_prefs():
     prefs = bpy.context.preferences.addons.get(__package__)
     if prefs:
         p = prefs.preferences
-        for key, env in (("game_dir", "PSU_GAME_DIR"), ("patch", "PSU_PATCH"), ("view_mods", "PSU_OVERLAY")):
+        for key, env in (("game_dir", "PSU_GAME_DIR"), ("patch", "PSU_PATCH"), ("view_mods", "PSU_OVERLAY"),
+                         ("server", "PSU_SERVER")):
             v = getattr(p, key)
             if v:
                 os.environ[env] = bpy.path.abspath(v)
@@ -102,10 +104,14 @@ class PSU_Preferences(bpy.types.AddonPreferences):
         name="Game folder", subtype="DIR_PATH", update=lambda s, c: _apply_prefs(),
         description="Gundam Battle Operation 2's install folder (the one holding game.cpk). Empty: found "
                     "automatically in the usual Steam libraries")
+    server: bpy.props.StringProperty(
+        name="Game server", update=lambda s, c: _apply_prefs(),
+        description="Optional: the game server's address. Empty: the one the PMU launcher set up for your game. "
+                    "Its data patch (unit codes, motion banks, weapons, melee) is downloaded and kept up to date")
     patch: bpy.props.StringProperty(
-        name="Server data patch", subtype="FILE_PATH", update=lambda s, c: _apply_prefs(),
-        description="Optional: the server's datadownload json. With it, suits are listed by unit code with their "
-                    "own motion bank, weapons and melee hit shapes; without it, by model, with a guessed bank")
+        name="Data patch file", subtype="FILE_PATH", update=lambda s, c: _apply_prefs(),
+        description="Optional: a datadownload json file to use instead of the server's (for testing a patch "
+                    "before it goes live)")
 
     view_mods: bpy.props.StringProperty(
         name="Mod folder to view", subtype="DIR_PATH", update=lambda s, c: _apply_prefs(),
@@ -114,9 +120,11 @@ class PSU_Preferences(bpy.types.AddonPreferences):
 
     def draw(self, context):
         self.layout.prop(self, "game_dir")
+        self.layout.prop(self, "server")
         self.layout.prop(self, "patch")
         self.layout.prop(self, "view_mods")
         self.layout.label(text=_status())
+        self.layout.operator("psu.refresh_server", icon="FILE_REFRESH")
 
 
 def _status():
@@ -125,11 +133,33 @@ def _status():
         g = cfg.game_dir()
     except FileNotFoundError:
         return "Game: NOT FOUND - set the game folder"
-    try:
-        p = os.path.basename(cfg.patch_path())
-    except FileNotFoundError:
-        p = "none (suits by model, banks guessed, no weapons or hit shapes)"
+    if os.environ.get("PSU_PATCH") or cfg._settings().get("patch"):
+        p = os.path.basename(os.environ.get("PSU_PATCH") or cfg._settings().get("patch"))
+    elif cfg._FETCHED:
+        p = cfg.server_patch_status().replace("server patch: ", "") or ("cached" if cfg._FETCHED.get("path") else "none")
+        if not cfg._FETCHED.get("path"):
+            p += " (suits by model, banks guessed, no weapons or hit shapes)"
+    else:
+        p = ("from " + cfg.server_address()) if cfg.server_address() else "no server set up (PMU launcher not used?)"
+        p += ", fetched at the first search or import"
     return f"Game: {g}   Server data: {p}"
+
+
+class PSU_OT_refresh_server(bpy.types.Operator):
+    bl_idname = "psu.refresh_server"
+    bl_label = "Get the server's latest data"
+    bl_description = "Download the game server's data patch now if it changed (new units, weapons, motion banks)"
+
+    def execute(self, context):
+        def run():
+            cfg = lib("config")
+            cfg.fetch_server_patch(force=True)
+            _apply_prefs()
+            msg = cfg.server_patch_status() or "no game server set up"
+            LOG.info(msg)
+            self.report({"INFO"}, msg)
+            return {"FINISHED"}
+        return guarded(self, "Getting the server's data", run) or {"CANCELLED"}
 
 
 # ---------------------------------------------------------------- import
@@ -472,7 +502,7 @@ class PSU_PT_help(_Panel, bpy.types.Panel):
         col.label(text="Reports go to Documents/PSU mods/reports")
 
 
-CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_check,
+CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_refresh_server, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_check,
            PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_export, PSU_PT_check, PSU_PT_help)
 
 

@@ -7,6 +7,7 @@ one. You need:
   ever included in the tools).
 - **Blender 4.4 or newer.** Made and tested on 5.2 LTS: <https://www.blender.org/download/lts/> (the portable zip
   is fine).
+- The game set up through the **PMU launcher** (the add-on gets the server's data from the same server).
 - The add-on file `psu_blender-<version>.zip` (from the repository's Releases page or the server's modding
   channel; or build it yourself, see the end of this page).
 
@@ -17,9 +18,11 @@ one. You need:
 2. Open the add-on's preferences (Preferences > Add-ons > PublicSupplyUnion):
    - **Game folder**: leave empty: the add-on asks Steam where the game is. Only if that fails, pick the folder
      that holds `game.cpk`.
-   - **Server data patch** (optional): the server's `datadownload` json, if the admin gave you one. With it you get
-     suits by unit code, each with its own motions, weapons and melee hit shapes. Without it you get suits by model
-     name, and the motion bank is guessed (right for about 5 suits in 6; set Bank to pick another).
+   - **Game server**: leave empty. The add-on downloads the server's data (unit codes, each suit's motions,
+     weapons and melee hit shapes) from the server your PMU launcher is set up for, and fetches it again only when
+     it changes (**Get the server's latest data** checks now). Without it (game not set up through the launcher,
+     server unreachable and nothing cached) you get suits by model name with a guessed motion bank.
+   - **Data patch file** (optional): a datadownload json to use instead, e.g. to try a patch before it goes live.
    - **Mod folder to view** (optional): someone's mod folder, to look at their work.
    The line at the bottom says whether the game was found.
 
