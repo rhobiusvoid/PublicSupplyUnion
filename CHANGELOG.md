@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-11)
+
+- Blender 4.4: importing a suit with motions failed ("module 'bpy_extras.anim_utils' has no attribute
+  'action_ensure_channelbag_for_slot'"), and with it the weapons never came in. Two calls the importer used exist
+  from Blender 4.5 only; on 4.4 the add-on now makes the motion's channels another way. Every add-on action (import,
+  play, export, check, textures, retarget, save motion, report) was run on Blender 4.4.3 and 5.2.5: both write
+  the same game files.
+- Problem reports showed the version as 0.1.0 on every release; they now show the real version.
+
 ## 0.2.0 (2026-12-10)
 
 Brings in the useful parts of Chlore's Preservation Studio (used with permission), rewritten for PSU, and

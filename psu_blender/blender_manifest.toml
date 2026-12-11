@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "psu_blender"
-version = "0.2.0"
+version = "0.2.1"
 name = "PublicSupplyUnion"
 tagline = "View and build a mech game's suits from your own game install"
 maintainer = "PublicSupplyUnion"

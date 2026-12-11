@@ -180,12 +180,34 @@ def build_mesh(model, sm, archive, rig, bone_names, collection, model_code):
 
 
 # ---------------------------------------------------------------- motions
+def channelbag_for_slot(act, slot):
+    """The action's channel bag for `slot`, made if missing. bpy_extras.anim_utils has a helper for this from Blender
+    4.5 only; 4.4 (the oldest we support) already has layered actions, so there the layer, keyframe strip and channel
+    bag are made by hand (user report 2026-12-10: import failed on 4.4.3)."""
+    ensure = getattr(anim_utils, "action_ensure_channelbag_for_slot", None)
+    if ensure is not None:
+        return ensure(act, slot)
+    layer = act.layers[0] if act.layers else act.layers.new("Layer")
+    strip = layer.strips[0] if layer.strips else layer.strips.new(type="KEYFRAME")
+    return strip.channelbag(slot, ensure=True)
+
+
+def new_fcurve(cb, data_path, index, group):
+    """cb.fcurves.new in the bone's channel group. group_name= is 4.5+; on 4.4 the group is made and set here."""
+    try:
+        return cb.fcurves.new(data_path, index=index, group_name=group)
+    except TypeError:
+        fc = cb.fcurves.new(data_path, index=index)
+        fc.group = cb.groups.get(group) or cb.groups.new(group)
+        return fc
+
+
 def build_action(rig, bone_names, poser, name):
     basis = poser.pose_basis()
     act = bpy.data.actions.new(name)
     act.use_fake_user = True
     slot = act.slots.new(id_type="OBJECT", name=rig.name)
-    cb = anim_utils.action_ensure_channelbag_for_slot(act, slot)
+    cb = channelbag_for_slot(act, slot)
     frames = np.arange(poser.length + 1, dtype=np.float64)
     for node, M in basis.items():
         bone = bone_names[node]
@@ -196,7 +218,7 @@ def build_action(rig, bone_names, poser, name):
                 quats[k] = -quats[k]
         for path, data in (("location", loc), ("rotation_quaternion", quats)):
             for axis in range(data.shape[1]):
-                fc = cb.fcurves.new(f'pose.bones["{bone}"].{path}', index=axis, group_name=bone)
+                fc = new_fcurve(cb, f'pose.bones["{bone}"].{path}', axis, bone)
                 fc.keyframe_points.add(len(frames))
                 co = np.empty(2 * len(frames))
                 co[0::2], co[1::2] = frames, data[:, axis]

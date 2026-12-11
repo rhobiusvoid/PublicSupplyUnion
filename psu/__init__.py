@@ -2,4 +2,4 @@
 
 Runs in plain Python 3.13 and inside Blender 5.2 LTS: standard library + numpy only.
 """
-__version__ = "0.1.0"
+__version__ = "0.2.1"
