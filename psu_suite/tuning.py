@@ -1,6 +1,7 @@
 """tuning.py - the value editors of the PMU suite: Weapon Tuning, Skill Tuning, and the shared
 "game value | new value" grid with category tabs and search (also used by Unit Changes and Game Data)."""
 import copy
+import os
 import re
 
 from imgui_bundle import ImVec2, imgui
@@ -537,7 +538,69 @@ class WeaponTuningTab:
             imgui.end_table()
         U.note("Blank = the game's value (hover a box to see it). Times are frames, 60 = 1 s.")
 
+    # melee that sends the target flying: the exe checks 13 hard-coded weapon codes (0x140f3e330); the launcher's stub
+    # DLL adds events.json knockbackMelee (pmu/knockback.txt). Found 2026-12-11 (Scopedog pilebunkers).
+    GAME_KNOCKBACK = ("at_ght_00_00", "at_dkg_01_00", "at_dkg_03_00", "at_tg3_01_00", "at_t6s_01_01", "at_src_01_00",
+                      "at_zla_02_00", "at_x1f_02_00", "at_hjb_02_00", "at_v2g_01_01", "at_rd2_00_00", "at_kpc_02_00",
+                      "at_sul_01_00")
+
+    def draw_knockback(self, c):
+        i = self.index[c]
+        if self.urows[i][self.ix["弾タイプ"]] != 11:
+            return
+        imgui.separator_text("Blowback")
+        if c in self.GAME_KNOCKBACK:
+            imgui.text_disabled("Sends targets flying (the game's own list; can't be taken off)")
+            return
+        kb = self.app.ev.get("knockbackMelee") or []
+        on = c in kb
+        ch, v = imgui.checkbox("Hits send the target flying (like the Gouf Hover's knuckle)##kb", on)
+        if ch:
+            kb = [x for x in kb if x != c] + ([c] if v else [])
+            if kb:
+                self.app.ev["knockbackMelee"] = kb
+            else:
+                self.app.ev.pop("knockbackMelee", None)
+        U.hover("The game decides this by weapon code, not data: the launcher's stub DLL adds these codes to its list "
+                "(pmu/knockback.txt). Players need the PMU launcher.")
+
+    # a focused shot that focuses again switches to a partner weapon; the exe's pairs are hard-coded (rva 0xf2d200,
+    # 2026-12-12); the stub DLL adds events.json focus2 {base: partner} (pmu/focus2.txt)
+    GAME_FOCUS2 = {"wg_nig_00_00": "wg_nig_00_02", "wg_djt_01_00": "wg_djt_02_00", "wg_ngh_00_00": "wg_ngh_00_02",
+                   "wz_pa2_00_00": "wz_pa2_00_01", "wg_gm__00_00": "wg_gm__00_01", "wg_dir_00_00": "wg_dir_00_02",
+                   "wz_zzg_00_00": "wz_zzg_00_01", "wg_qxt_00_00": "wg_qxt_00_02", "wg_gp2_00_00": "wg_gp2_00_02",
+                   "wz_zza_00_00": "wz_zza_00_01", "wg_sup_00_00": "wg_sup_00_02", "sh_hmm_01_00": "sh_hmm_01_01",
+                   "wg_abm_00_00": "wg_abm_00_02", "wg_cfg_00_00": "wg_cfg_00_02"}
+
+    def draw_focus2(self, c):
+        i = self.index[c]
+        if self.urows[i][self.ix["弾タイプ"]] == 11:
+            return
+        imgui.separator_text("2nd-stage focus")
+        f2 = self.app.ev.get("focus2") or {}
+        cur = f2.get(c) or self.GAME_FOCUS2.get(c)
+        ch, v = U.pick("##f2", self.name(cur) if cur else "(none)", [("(none)", "")] + self.items, 420)
+        if ch:
+            f2 = dict(f2)
+            if v and v != self.GAME_FOCUS2.get(c):
+                f2[c] = v
+            else:
+                f2.pop(c, None)
+            if f2:
+                self.app.ev["focus2"] = f2
+            else:
+                self.app.ev.pop("focus2", None)
+        U.hover("Focusing a second time switches to this weapon (GM [White Dingo]: Early Prototype Beam Rifle -> its "
+                "2nd stage). The game's 14 pairs are fixed in the exe; the launcher's stub DLL adds yours "
+                "(pmu/focus2.txt). The partner also has to be on the suit's weapon list, hidden (Unit Changes > "
+                "Weapon lists), and it needs its own focus time (収束完了フレーム) on the base weapon.")
+        if c in self.GAME_FOCUS2 and c not in f2:
+            imgui.same_line()
+            imgui.text_disabled("(the game's pair)")
+
     def draw_unique(self, c):
+        self.draw_knockback(c)
+        self.draw_focus2(c)
         i = self.index[c]
         u = dict(self.entry(c).get("unique", {}))
         if cell_editor(f"wu_{c}", self.uh, self.labels, self.urows[i], u, self.cats, self.explain):
@@ -599,7 +662,9 @@ class WeaponTuningTab:
         if stow:
             imgui.bullet_text("Stowed positions defined on: " + ", ".join(N.unit(x).split(" [")[0] if isinstance(x, str) else str(x)
                                                                     for x in stow[:8]) + (" ..." if len(stow) > 8 else ""))
-        sub = C.PROJECTILE_TABLES.get(bt)
+        if nw or bt == 11:  # rows by weapon and suit (weaponRows), as the build makes them
+            self.draw_own_rows(c)
+        sub = None if nw else C.PROJECTILE_TABLES.get(bt)  # a new weapon's row is its own (above), not the donor's
         if sub:
             rows = D.rows("weapon_param.bin", sub)
             if 0 <= pid < len(rows):
@@ -607,7 +672,7 @@ class WeaponTuningTab:
                 users = [x[0] for x in self.urows if x[ix["弾タイプ"]] == bt and x[ix["個別パラメータID"]] == pid]
                 U.note(f"Used by {len(users)} weapon(s): " + ", ".join(users[:8]) + (" ..." if len(users) > 8 else ""))
                 row_editor(self.app, f"sub_{sub}_{pid}", "weapon_param.bin", sub, pid, height=260)
-        if bt == 11:
+        if bt == 11 and not nw:
             imgui.separator_text(f"Melee motions: melee number {pid}")
             rows = self.infight.get(pid, [])
             U.note("Each suit can have its own swing for this melee number (row with that suit); suits without one use "
@@ -616,6 +681,170 @@ class WeaponTuningTab:
                 imgui.bullet_text(f"INFIGHT row {ri}: " + ("default (every other suit)" if unit == 0 else N.unit_by_row(unit)))
             if imgui.button("Open these in Game Data"):
                 self.app.open_melee(pid)
+
+    # ---- the weapon's own table rows (events.json weaponRows): edited by weapon and suit on the rows as built, so
+    # a change reaches only this weapon (new weapons have rows of their own) and only the suit picked
+    def preview(self):
+        """weapon_param as Save builds it before weaponRows, made by a process of its own (preview_job: about 10 s)
+        and kept until newUnits, newWeapons, Unit Changes or Weapon Tuning change (looked at once a second)."""
+        import json
+        import pickle
+        import subprocess
+        import sys
+        import tempfile
+        import time
+        p = self.__dict__.setdefault("_pv", {"key": None, "data": None, "busy": None, "err": None, "seen": 0.0,
+                                             "want": None})
+        now = time.monotonic()
+        job = p["busy"]
+        if job is not None:  # a build running: done?
+            rc = job["proc"].poll()
+            if rc is None:
+                return p
+            p["busy"] = None
+            if rc == 0 and os.path.exists(job["out"]):
+                with open(job["out"], "rb") as f:
+                    p["data"] = pickle.load(f)
+                p["err"], p["key"] = None, job["key"]
+            else:
+                job["log"].seek(0)
+                err = job["log"].read().decode("utf-8", "replace").strip().splitlines()
+                p["err"], p["key"] = (err[-1] if err else f"exit code {rc}"), job["key"]
+            job["log"].close()
+            for f in (job["out"], job["ev"], job["log"].name):
+                if os.path.exists(f):
+                    os.remove(f)
+            os.rmdir(os.path.dirname(job["out"]))
+        if now - p["seen"] < 1.0 and p["want"] is not None:
+            key = p["want"]
+        else:
+            ev = self.app.ev
+            key = json.dumps({k: ev.get(k) for k in E.PREVIEW_SECTIONS}, sort_keys=True, ensure_ascii=False,
+                             default=str)
+            p["seen"], p["want"] = now, key
+        if p["key"] != key and p["busy"] is None:
+            tmp = tempfile.mkdtemp(prefix="psu_preview_")
+            evp, out = os.path.join(tmp, "sections.json"), os.path.join(tmp, "rows.pickle")
+            with open(evp, "w", encoding="utf-8") as f:
+                f.write(key)
+            here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            log = open(os.path.join(tmp, "log.txt"), "w+b")  # a file, not a pipe: a full pipe would stall it
+            proc = subprocess.Popen([sys.executable, "-m", "psu_suite.preview_job", self.app.data.path, evp, out],
+                                    cwd=here, stdout=log, stderr=log,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            p["busy"] = {"proc": proc, "out": out, "ev": evp, "key": key, "log": log}
+        return p
+
+    def rows_entry(self, c, create=False):
+        wr = self.app.ev.setdefault("weaponRows", {}) if create else self.app.ev.get("weaponRows", {})
+        return wr.setdefault(c, {}) if create else wr.get(c, {})
+
+    def drop_rows_entry(self, c, kind, who=None):
+        e = self.rows_entry(c)
+        if kind == "melee":
+            e.get("melee", {}).pop(who, None)
+            if not e.get("melee"):
+                e.pop("melee", None)
+        else:
+            e.pop(kind, None)
+        wr = self.app.ev.get("weaponRows", {})
+        if c in wr and not wr[c]:
+            del wr[c]
+        if "weaponRows" in self.app.ev and not wr:
+            del self.app.ev["weaponRows"]
+
+    def draw_own_rows(self, c):
+        N = self.app.N
+        p = self.preview()
+        if p["err"]:
+            imgui.separator_text("Rows of its own")
+            imgui.text_colored(U.WARN, f"Could not build the preview: {p['err']}")
+            return
+        d = p["data"]
+        if d is None:
+            imgui.separator_text("Rows of its own")
+            imgui.text_disabled("Building the tables as Save makes them (about 10 seconds)...")
+            return
+        codes = d.get("codes") or d.setdefault("codes", [x[0] for x in d["rows"]])
+        if c not in codes:
+            imgui.text_disabled("(not in the built tables yet: wait for the preview to update)")
+            return
+        bc, pc = d["bc"], d["pc"]
+        mine = self.rows_entry(c).get("melee", {})
+        ck = (id(d), c, tuple(mine))  # per weapon and preview: these lists cost milliseconds, so not every frame
+        cache = self.__dict__.setdefault("_rowcache", {})
+        if cache.get("key") != ck:
+            r = d["rows"][codes.index(c)]
+            bt, pid = r[bc], r[pc]
+            users = [x[0] for x in d["rows"] if x[bc] == bt and x[pc] == pid and x[0] != c]
+            carriers = sorted({S.code_of(x) for x in self.carriers.get(c, set())} |
+                              set((self.new_entry(c) or {}).get("suits", [])) | set(mine) - {"default"})
+            opts = [("default (every suit without its own row)", "default")] +                    [(N.unit(u) + ("  (carries it)" if u in carriers else ""), u) for u in carriers] +                    [(lab, S.code_of(lab)) for lab in N.units() if S.code_of(lab) not in carriers]
+            cache.clear()
+            cache.update(key=ck, bt=bt, pid=pid, users=users, carriers=carriers, opts=opts,
+                         labels={b: a for a, b in opts},
+                         others=", ".join(N.weapon(u).split(" [")[0] for u in users[:4]) + (" ..." if len(users) > 4 else ""))
+        bt, pid, users, others = cache["bt"], cache["pid"], cache["users"], cache["others"]
+        busy = "  (updating...)" if p["busy"] else ""
+        if bt != 11:
+            t = C.PROJECTILE_TABLES.get(bt)
+            if not t or not 0 <= pid < len(d["tables"][t]):
+                return
+            imgui.separator_text(f"Projectile row: {t} #{pid}{busy}")
+            U.note("This weapon's own row." if not users else f"Shared with {len(users)} other weapon(s): {others}. "
+                   "A change here changes them too.")
+            h = d["headers"][t]
+            edits = dict(self.rows_entry(c).get("projectile", {}))
+            if cell_editor(f"wrp{c}", h, C.table_names("weapon_param.bin", t, h), d["tables"][t][pid], edits,
+                           [("All", list(range(len(h))))], height=260):
+                if edits:
+                    self.rows_entry(c, True)["projectile"] = edits
+                else:
+                    self.drop_rows_entry(c, "projectile")
+            return
+        imgui.separator_text(f"Melee swings, suit by suit: melee number {pid}{busy}")
+        U.note(("Only this weapon has this melee number. " if not users else
+                f"Also used by {len(users)} other weapon(s): {others}. ") +
+               "Pick a suit: a change makes that suit's own row (a copy of the one it uses now), so no other suit "
+               "changes. \"default\" changes every suit without a row of its own.")
+        carriers, opts = cache["carriers"], cache["opts"]
+        st = self.__dict__.setdefault("_rowsuit", {})
+        who = st.get(c) or (next(iter(mine)) if mine else (carriers[0] if carriers else None))
+        ch, v = U.pick(f"##wrs{c}", (cache["labels"].get(who, "") if who else "(pick a suit)"), opts, 460)
+        if ch:
+            st[c] = who = v
+        if mine:
+            imgui.same_line()
+            imgui.text_disabled("Changed: " + ", ".join("default" if w == "default" else N.unit(w).split(" [")[0]
+                                                       for w in mine))
+        if not who:
+            return
+        inf = d["tables"]["INFIGHT"]
+        if who == "default":
+            at = E.infight_row(inf, pid)
+        elif who in d["units"]:
+            ui = d["units"].index(who)
+            at = E.infight_row(inf, pid, ui, d["banks"].get(ui))
+        else:
+            at = None
+        if at is None:
+            imgui.text_disabled("No row for this melee number on that suit.")
+            return
+        if who != "default":
+            own = inf[at][1] == d["units"].index(who)
+            imgui.text_disabled("Its own row." if own else ("Uses the default row now: a change gives it a row of its own."
+                                                            if who not in mine else "Gets a row of its own (a copy of "
+                                                            "the default) at Save."))
+        h = d["headers"]["INFIGHT"]
+        edits = dict(mine.get(who, {}))
+        if cell_editor(f"wrm{c}{who}", h, C.table_names("weapon_param.bin", "INFIGHT", h), inf[at], edits,
+                       C.INFIGHT_CATEGORIES, height=300):
+            if edits:
+                self.rows_entry(c, True).setdefault("melee", {})[who] = edits
+            elif who in mine:
+                self.drop_rows_entry(c, "melee", who)
+        if who in mine and imgui.small_button(f"Back to the row it used before##wrb{c}"):
+            self.drop_rows_entry(c, "melee", who)
 
     def draw_transplant(self, c):
         N = self.app.N

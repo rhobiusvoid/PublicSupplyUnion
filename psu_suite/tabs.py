@@ -804,8 +804,7 @@ class UnitsTab:
         imgui.same_line()
         imgui.text("Add suit")
         if ch:
-            units.append({"code": v, "level": min(N.P.levels.get(v, [1]))})
-            self.cur = len(units) - 1
+            self.cur = self.add_levels(v)
         if U.button("Remove", self.cur is not None and self.cur < len(units)):
             name = N.unit(units[self.cur]["code"])
             self.app.dlg.ask(f"Stop changing {name}?", lambda: (units.pop(self.cur), setattr(self, "cur", None)))
@@ -825,6 +824,87 @@ class UnitsTab:
 
     def new_units(self):
         return self.app.ev.setdefault("newUnits", [])
+
+    def normal_levels(self, code):
+        """The suit's ordinary levels (Lv1-49; 50+ are Situation / special rows)."""
+        return [lv for lv in sorted(self.app.N.P.levels.get(code, [1])) if lv < 50] or [1]
+
+    def add_levels(self, code):
+        """Put every ordinary level of the suit on the list (those not there yet); returns the list index of the
+        lowest one, so the page opens on Lv1."""
+        units = self.units()
+        have = {(u["code"], u.get("level", 1)) for u in units}
+        for lv in self.normal_levels(code):
+            if (code, lv) not in have:
+                units.append({"code": code, "level": lv})
+        return min(i for i, u in enumerate(units) if u["code"] == code)
+
+    def fill_levels(self, code, only_new=False):
+        """Lv2+ entries of a suit from its Lv1 entry: every value changed on Lv1 goes to each higher level, moved by the
+        donor's own step between Lv1 and that level (HP, cost, corrections ... keep the game's progression), and each
+        skill in slots 1-16 on Lv1 (changed or the game's) goes up one skill level per suit level where it has one
+        (Enhancement and hidden slots: Lv1's changes only), so the
+        higher levels don't end up with Lv1 skills and only stronger weapons. only_new: leave levels that already have
+        changes alone."""
+        N = self.app.N
+        units = self.units()
+        base = next((u for u in units if u["code"] == code and u.get("level", 1) == 1), None)
+        if base is None:
+            return 0
+        lc1 = base.get("level_cells", {})
+        row1 = self.game_row(code, 1)
+        skill_cols = set(N.skill_cols)
+        done = 0
+        for u in units:
+            lv = u.get("level", 1)
+            if u["code"] != code or lv <= 1 or lv >= 50 or (only_new and u.get("level_cells")):
+                continue
+            rowl = self.game_row(code, lv)
+            if not rowl or not row1:
+                continue
+            lc = {}
+            for col in N.skill_cols:
+                i = N.lh.index(col)
+                if int(col) >= 16:  # Enhancement (17-24, the game's own rows step them) and hidden slots: Lv1's change only
+                    if col in lc1 and lc1[col] != rowl[i]:
+                        lc[col] = lc1[col]
+                    continue
+                up = self.skill_up(lc1.get(col, row1[i]), lv - 1)
+                if up != rowl[i]:
+                    lc[col] = up
+            for col, v in lc1.items():
+                if col in skill_cols or col not in N.lh:
+                    continue
+                i = N.lh.index(col)
+                g1, gl = row1[i], rowl[i]
+                if isinstance(v, (int, float)) and isinstance(g1, (int, float)) and isinstance(gl, (int, float)):
+                    nv = v + (gl - g1)
+                    nv = int(round(nv)) if isinstance(v, int) and isinstance(gl, int) else nv
+                else:
+                    nv = v
+                if nv != gl:
+                    lc[col] = nv
+            u["level_cells"] = lc
+            if base.get("skills_all_levels"):
+                u.pop("skills_all_levels", None)
+            done += 1
+        return done
+
+    def skill_up(self, sid, steps):
+        """Skill row id `steps` skill levels higher (code <family>_<NN>), as far as the game has levels for it."""
+        N = self.app.N
+        if not sid or steps <= 0 or not (0 <= sid < len(N.skill_rows)) or not isinstance(N.skill_rows[sid], str):
+            return sid
+        fam, _, lv = N.skill_rows[sid].rpartition("_")
+        if not lv.isdigit():
+            return sid
+        best = sid
+        for k in range(1, steps + 1):
+            nxt = N.skill_index.get(f"{fam}_{int(lv) + k:0{len(lv)}d}")
+            if nxt is None:
+                break
+            best = nxt
+        return best
 
     def draw_new_form(self):
         """Popup: a new suit = a full copy of a game suit (stats, look, weapons, melee) under a new code."""
@@ -847,14 +927,13 @@ class UnitsTab:
             U.warn("needs a free code like sdg_00")
         if U.button("Create", ok and bool(getattr(self, "_ns_from", None))):
             src = self._ns_from
-            self.new_units().append({"code": self._ns_code, "from": src, "levels": 1,
+            self.new_units().append({"code": self._ns_code, "from": src, "levels": max(self.normal_levels(src)),
                                      "name": N.unit(src).split(" [")[0] + " (new)"})
             self.app.register_new_units()
-            self.units().append({"code": self._ns_code, "level": 1})
-            self.cur = len(self.units()) - 1
+            self.cur = self.add_levels(self._ns_code)
             self._ns_code = ""
             imgui.close_current_popup()
-        U.note("Level 1 only. Its row number (for gifts) is shown on its page.")
+        U.note("It gets every level its base has (each on the list to balance). Its row number (for gifts) is on its page.")
         imgui.end_popup()
 
     def draw_new_unit(self, code):
@@ -877,6 +956,24 @@ class UnitsTab:
                     nu.pop(key, None)
                 if key == "name":
                     self.app.register_new_units()
+        donor = self.normal_levels(nu["from"])
+        ch, v = U.choice("Levels##nslv", int(nu.get("levels", 1)), list(range(1, max(donor) + 1)), 80)
+        if ch:
+            nu["levels"] = v
+            for x in self.new_units():  # a transformed form keeps the same levels
+                if x.get("form_of") == code:
+                    x["levels"] = v
+            self.app.register_new_units()
+            for c in [code] + [x["code"] for x in self.new_units() if x.get("form_of") == code]:
+                self.add_levels(c)
+                self.fill_levels(c, only_new=True)
+        U.hover("How many levels it has (its base has Lv1-%d). New levels start as Lv1's changes on the base's own level "
+                "steps, skills one level up per suit level." % max(donor))
+        imgui.same_line()
+        if U.button("Rebuild Lv2+ from Lv1"):
+            self.app.dlg.ask("Replace every change on this suit's Lv2+ with Lv1's (base level steps, skills raised)?",
+                             lambda: [self.fill_levels(c) for c in
+                                      [code] + [x["code"] for x in self.new_units() if x.get("form_of") == code]])
         news = self.new_units()
         form = next((x for x in news if x.get("form_of") == code), None)
         if nu.get("form_of"):
@@ -889,7 +986,7 @@ class UnitsTab:
             news.append({"code": fc, "from": nu["from"], "levels": nu.get("levels", 1), "form_of": code,
                          "name": (nu.get("name") or N.unit(code).split(" [")[0]) + " (Transformed)"})
             self.app.register_new_units()
-            self.units().append({"code": fc, "level": 1})
+            self.add_levels(fc)
             self.give_transform(code)
             self.give_transform(fc)
         U.hover("A second suit row the transform button switches to (like Baund Doc, the SFS of the GM Ground Type-C "
@@ -963,6 +1060,17 @@ class UnitsTab:
         if not row:
             imgui.same_line()
             U.warn("(the game has no such level row)")
+        if level == 1 and len(self.normal_levels(code)) > 1:
+            imgui.same_line()
+            if U.button("Carry Lv1 changes to every level"):
+                def go(code=code):
+                    self.add_levels(code)
+                    n = self.fill_levels(code)
+                    self.app.status = f"Lv2+ of {N.unit(code)} rebuilt from Lv1 ({n} levels)"
+                self.app.dlg.ask("Replace every change on this suit's other levels with Lv1's (the game's own steps "
+                                 "between levels kept, skills one level higher per suit level)?", go)
+            U.hover("For balancing a whole suit at once: Lv2+ get Lv1's values plus the game's step from Lv1 to that "
+                    "level, and Lv1's skills raised one skill level per suit level where the skill has one.")
         self.draw_new_unit(code)
         lc = u.setdefault("level_cells", {})
         if imgui.begin_tab_bar("##utabs"):

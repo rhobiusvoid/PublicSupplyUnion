@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.2 (2026-12-12)
+
+- Suite, built models (a new suit whose model was built outside the game, data/models/<model>/joints.json):
+  - Clips that slide the weapon joints (shooting, reloading, melee, getting hit: 193 of the template bank's clips)
+    now slide them about the built model's grip. Before, the gun sat at the template suit's hand offset in those
+    clips, about a unit away from the built hand.
+  - The suit's aim poses (unit/ms/aim/<bank>_aim.fpk) are made like its bank: scaled with the model, its joints
+    moved and the held finger bones kept still. Before, they kept the template's size and finger grips, so the
+    fingers left the built grip whenever the suit aimed.
+  - joints.json "_melee" {bone: [x, y, z] degrees}: rotations those bones hold in the melee stance's clips
+    (x0_ / x1_, a melee weapon drawn), e.g. a fist for a hand built round a gun grip.
+- Suite: Stickers tab (the 256 sticker slots; your own art in a slot), menu screen data (uiscript), sound cues can
+  be muted by name, a whole motion bank can be resized (Bank.scale).
+- Suite: new weapons get table rows of their own (newWeapons own_rows, on by default): a melee copy a new melee
+  number with every swing row of the donor's copied under it, a projectile copy its own projectile row. Tuning a copy
+  no longer changes the weapon it was made from. Builds are otherwise unchanged (every weapon swings the same on
+  every suit).
+- Suite: Weapon Tuning > "Melee swings, suit by suit" edits a melee weapon's swings on one suit (events.json
+  weaponRows): a suit without a row of its own gets one, so no other suit changes. It shows the rows as Save builds
+  them, so new suits' and new weapons' rows can be edited too; a new weapon's projectile row is edited there as well.
+- Suite: much lower CPU use. The unsaved-changes check copied all of events.json twice every frame (about 140 ms a
+  frame); it now runs twice a second against a saved copy made once per save. The rows preview builds in a process
+  of its own (in a thread it crawled behind the window).
+
 ## 0.2.1 (2026-12-11)
 
 - Blender 4.4: importing a suit with motions failed ("module 'bpy_extras.anim_utils' has no attribute

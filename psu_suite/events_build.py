@@ -64,11 +64,17 @@ events.json (edited by hand or with tools/events_model.py):
   quickEvents      Limited / Special / Situation Battles in a Quick slot for a whole day (see rotation.py).
   rotation         the normal Rated / Quick rotation: costs, team sizes, space Bracket, ground map weights, space
                    pool (rotation.rotation_config); missing = the defaults in rotation.py. "seed" = map seed.
+  progression      paint unlock rank, hangar hours, engineers Lv5 only, engineer use goals % (apply_progression);
+                   missing keys = stock.
+  stickers         {"dec_NNN": {"name": ...}}: your sticker art in a slot (stickers.py; art in data/stickers)
   tableEdits       {file: {table: {row: {column: value}}}}: any cell of any param table (column = unique name or
                    "#index"), applied after everything else. The suit's per-direction melee data (weapon_param
                    INFIGHT), projectile tables, unit_param COMMON etc. (app.py Game Data tab writes these.)
   stepArt          step-up art, which lives per step in STBL_STEPUPn's banner column: {"TBL_STEPUP4":
                    {"camp_0007": "camp_0040"}} replaces that image everywhere in the step-up.
+  lobbyShortcuts   [facility, ...] (uiscript.FACILITIES: sortie, supply, clanTerminal, clanCamp, hangar, simulator,
+                   salon, rewards): a Facilities item in the lobby menu that opens them; here its header lines (outgame_param
+                   HEADER rows for the menu screen), the menu itself goes through the launcher (newweapons.deliver).
 Dates are JST, "YYYY/M/D HH:MM" (banners also take seconds).
 
     python events_build.py defaults <datadownload_response.json> <events.json>   (write the live values)
@@ -80,6 +86,7 @@ import struct
 import sys
 from datetime import datetime
 from . import csvb  # noqa: E402
+from .columns import PROJECTILE_TABLES  # noqa: E402
 
 from .workspace import TOOLS as HERE  # the workspace's tools folder (events.json, data files)
 EVENTS = os.path.join(HERE, "events.json")
@@ -282,6 +289,23 @@ def set_rows(b, table, n, template_row=0):
     return R.csvb_replace(b, {table: rows})
 
 
+def add_header_rows(og, rows):
+    """outgame_param HEADER (the header line a menu screen shows per cursor number: [title key, screen, cursor number,
+    text key]): add the rows whose (screen, cursor number) is not there yet; new rows are copies of the screen's
+    first row, then filled in."""
+    have = table_rows(og, "HEADER")
+    keys = {(r[1], r[2]) for r in have}
+    new = [r for r in rows if (r[1], r[2]) not in keys]
+    if not new:
+        return og
+    tpl = next((i for i, r in enumerate(have) if r[1] == new[0][1]), 0)
+    n = len(have)
+    og = set_rows(og, "HEADER", n + len(new), template_row=tpl)
+    for k, r in enumerate(new):
+        og = set_cells(og, "HEADER", n + k, dict(enumerate(r)))
+    return og
+
+
 def add_test_banners(gp, count, first_image=1, slots=None):
     """Stress test: count copies of the Supply Drop banner (TBL_NORMAL with the Normal pickup/step/special tables),
     each its own RNDMAP row (slots: these rows first, replacing what is there; then free rows; then new rows), live
@@ -409,11 +433,22 @@ def apply(cpk, ev, get_file, cpk_replace):
         cpk = apply_skill_tuning(cpk, ev["skillTuning"], get_file, cpk_replace)
     if ev.get("weaponTuning"):
         cpk = apply_weapon_tuning(cpk, ev["weaponTuning"], get_file, cpk_replace)
+    if ev.get("weaponRows"):  # after weaponTuning: it may point a weapon at another melee number / projectile row
+        cpk = apply_weapon_rows(cpk, ev["weaponRows"], get_file, cpk_replace)
     if ev.get("monthlyMs"):
         cpk = apply_monthly_ms(cpk, ev["monthlyMs"], get_file, cpk_replace)
     if ev.get("situations"):
         from . import situations
         cpk = situations.apply_situations(cpk, ev["situations"], get_file, cpk_replace)
+    if ev.get("lobbyShortcuts"):
+        from . import uiscript
+        og = get_file(cpk, "outgame_param.bin")
+        cpk = cpk_replace(cpk, "outgame_param.bin", add_header_rows(og, uiscript.header_rows(ev["lobbyShortcuts"])))
+    if ev.get("progression"):
+        cpk = apply_progression(cpk, ev["progression"], get_file, cpk_replace)
+    if ev.get("stickers"):  # free sticker slots go on sale (stickers.py)
+        from . import stickers
+        cpk = stickers.apply_rows(cpk, ev, get_file, cpk_replace)
     if ev.get("tableEdits"):
         cpk = apply_table_edits(cpk, ev["tableEdits"], get_file, cpk_replace)
     cpk = unsell_special_levels(cpk, get_file, cpk_replace)
@@ -423,6 +458,74 @@ def apply(cpk, ev, get_file, cpk_replace):
     sw = sort_infight(wp)
     if sw is not wp:
         cpk = cpk_replace(cpk, "weapon_param.bin", sw)
+    return cpk
+
+
+PROGRESSION_STOCK = {"paintFromRank": 3, "hangarHours": 70, "engineersLv5Only": False, "engineerGoalPercent": 100,
+                     "quitPenalty": True, "hangarBoostMax": 9, "clothesEverywhere": False}
+HANGAR_TABLES = ("HNG_ABI_01", "HNG_ABI_02", "HNG_ABI_03")
+ENGINEER_GOAL_TABLES = tuple(f"EXP_DEVSUB{i:02d}" for i in range(1, 9))
+
+
+def apply_progression(cpk, pr, get_file, cpk_replace):
+    """progression (missing keys = stock, PROGRESSION_STOCK):
+      paintFromRank        force_class_unlock_param UNIQUE: the rank (class 1-15, 3 = Lance Corporal) of the row whose
+                           flag is 1. The game ORs 1<<flag for every row whose class is at or below the pilot's, so
+                           flag 1 = the paint editor (the only rank-3 unlock; found 2026-12-12).
+      hangarHours          enhance_facility_param HNG_ABI_01-03 column 0 (minutes; stock 4200 = 70 h). A Mechanic
+                           Ticket takes off 5 h, so the hours / 5 tickets skip a whole enhancement.
+      engineersLv5Only     EXP_SKLDEV_DAT (one row per engineer: EX Coins, DP, Lv1-Lv5 %, Great Success %, use-bonus
+                           flag): every engineer draws Lv5 at 100%.
+      engineerGoalPercent  EXP_DEVSUB01-08, each engineer's use-count bonuses as (uses, coin %), (uses, DP %),
+                           (uses, Great Success): the uses (columns 0, 2, 4) scaled, rounded up; bonuses kept.
+      hangarBoostMax       the most boost steps (each one more round of tickets) one enhancement can take; stock 9.
+                           Not in the data: the launcher delivers the hangar screens' limits and pmu/hangar_boost.txt
+                           for the stub DLL (newweapons.deliver, uiscript.hangar_screen).
+      clothesEverywhere    every avatar outfit and accessory usable in ground and space battles: avatar_body_param2
+                           BODYPRM flag and avatar_accessories_param UNIQUE flag get bits 1 (ground battle: combat
+                           suits) and 2 (space battle: normal suits); T-shirts and event accessories have neither.
+                           Rows with flag 0 (NPC bodies, dummies) are left alone. Bits read from the item lists
+                           2026-12-12, untested in game.
+      quitPenalty          system_param BR_ENABLE (Battle Retire): off = 0. Every penalty getter of the client's retire
+                           state (game state +0x5e38) checks it first (exe 0x140a00410): points read 0, the level reads
+                           1 (GOOD), no points are added before a battle (0x1409570f0), no sortie ban (0x140958080), no
+                           reward cut. Found 2026-12-12; the server also clears the save's points on login."""
+    import math
+    pr = {**PROGRESSION_STOCK, **pr}
+    fc = get_file(cpk, "force_class_unlock_param.bin")
+    for i, r in enumerate(table_rows(fc, "UNIQUE")):
+        if r[1] == 1 and r[0] != int(pr["paintFromRank"]):
+            fc = set_cells(fc, "UNIQUE", i, {0: int(pr["paintFromRank"])})
+    cpk = cpk_replace(cpk, "force_class_unlock_param.bin", fc)
+    ef = get_file(cpk, "enhance_facility_param.bin")
+    minutes = int(round(float(pr["hangarHours"]) * 60))
+    for t in HANGAR_TABLES:
+        for i, r in enumerate(table_rows(ef, t)):
+            if r[0] != minutes:
+                ef = set_cells(ef, t, i, {0: minutes})
+    if pr["engineersLv5Only"]:
+        for i, _ in enumerate(table_rows(ef, "EXP_SKLDEV_DAT")):
+            ef = set_cells(ef, "EXP_SKLDEV_DAT", i, {2: 0, 3: 0, 4: 0, 5: 0, 6: 100})
+    pct = int(pr["engineerGoalPercent"])
+    if pct != 100:
+        for t in ENGINEER_GOAL_TABLES:
+            for i, r in enumerate(table_rows(ef, t)):
+                cells = {c: max(1, math.ceil(r[c] * pct / 100)) for c in (0, 2, 4) if r[c]}
+                if cells:
+                    ef = set_cells(ef, t, i, cells)
+    cpk = cpk_replace(cpk, "enhance_facility_param.bin", ef)
+    if pr["clothesEverywhere"]:
+        for fname, table, col in (("avatar_body_param2.bin", "BODYPRM", "flag"), ("avatar_accessories_param.bin", "UNIQUE", "flag")):
+            b = get_file(cpk, fname)
+            fi = table_header(b, table).index(col)
+            for i, r in enumerate(table_rows(b, table)):
+                if r[fi] and (r[fi] | 6) != r[fi]:
+                    b = set_cells(b, table, i, {fi: r[fi] | 6})
+            cpk = cpk_replace(cpk, fname, b)
+    sp = get_file(cpk, "system_param.bin")
+    want = 1 if pr["quitPenalty"] else 0
+    if table_rows(sp, "BR_ENABLE")[0][0] != want:
+        cpk = cpk_replace(cpk, "system_param.bin", set_cells(sp, "BR_ENABLE", 0, {0: want}))
     return cpk
 
 
@@ -499,6 +602,197 @@ def apply_new_projectiles(cpk, new, get_file, cpk_replace):
     return cpk_replace(cpk, "bullet_view_param.bin", bv)
 
 
+def own_weapon_rows(wp, wi):
+    """Weapon row wi (weapon_param UNIQUE) gets table rows of its own (newWeapons own_rows): a melee weapon (弾タイプ
+    11) a new melee number = the highest in INFIGHT + 1, with a copy of every INFIGHT row of its old number (default
+    rows and suits' own rows: each suit swings as before); a projectile weapon a copy of its projectile table row,
+    appended. Other kinds have no table row. -> weapon_param bytes"""
+    uh = table_header(wp, "UNIQUE")
+    bc, pc = uh.index("弾タイプ"), uh.index("個別パラメータID")
+    r = table_rows(wp, "UNIQUE")[wi]
+    bt, pid = r[bc], r[pc]
+    if bt == 11:
+        inf = table_rows(wp, "INFIGHT")
+        src = [i for i, x in enumerate(inf) if x[0] == pid]
+        if not src:
+            return wp
+        to = max(x[0] for x in inf) + 1
+        for k, i in enumerate(src):
+            wp = set_rows(wp, "INFIGHT", len(inf) + k + 1, template_row=i)
+        wp = set_numbers(wp, "INFIGHT", {len(inf) + k: {0: to} for k in range(len(src))})
+        return set_numbers(wp, "UNIQUE", {wi: {pc: to}})
+    t = PROJECTILE_TABLES.get(bt)
+    if t:
+        pr = table_rows(wp, t)
+        if 0 <= pid < len(pr):
+            wp = set_rows(wp, t, len(pr) + 1, template_row=pid)
+            return set_numbers(wp, "UNIQUE", {wi: {pc: len(pr)}})
+    return wp
+
+
+def unit_bank_hashes(cpk, get_file, codes):
+    """{unit row: fnv1(its motion bank)} from unit_view_param ユニットアニメ (INFIGHT ユニットアニメ holds that hash)."""
+    vb = get_file(cpk, "unit_view_param.bin")
+    vh = table_header(vb, "UNIQUE")
+    ac = vh.index("ユニットアニメ")
+    by = {r[0]: r[ac] for r in table_rows(vb, "UNIQUE")}
+    return {i: fnv1(by[fnv1(c)]) for i, c in enumerate(codes) if isinstance(by.get(fnv1(c)), str)}
+
+
+def infight_row(rows, no, unit_row=0, bank_hash=None):
+    """The INFIGHT row (index) the game uses for melee number no on suit unit_row: the suit's own row, else the
+    default row (suit 0) for its motion bank, else the default row for any bank (fnv1("0")). None if there is none."""
+    own = [i for i, r in enumerate(rows) if r[0] == no and r[1] == unit_row] if unit_row else []
+    if own:
+        return own[0]
+    dflt = [i for i, r in enumerate(rows) if r[0] == no and r[1] == 0]
+    for want in ([bank_hash] if bank_hash is not None else []) + [fnv1("0")]:
+        hit = [i for i in dflt if rows[i][2] == want]
+        if hit:
+            return hit[0]
+    return dflt[0] if dflt else None
+
+
+PREVIEW_SECTIONS = ("newProjectiles", "newUnits", "newWeapons", "units", "weaponTuning")
+
+
+def preview_weapon_tables(cpk, ev):
+    """weapon_param as the build makes it before weaponRows (newUnits, newWeapons, Unit Changes, Weapon Tuning on the
+    original patch), for editors that show the rows new suits and weapons get. About 10 s. -> dict"""
+    from . import rotation as R
+    steps = (("newProjectiles", apply_new_projectiles), ("newUnits", apply_new_units),
+             ("newWeapons", apply_new_weapons), ("units", apply_units), ("weaponTuning", apply_weapon_tuning))
+    for k, f in steps:
+        if ev.get(k):
+            cpk = f(cpk, ev[k], R.get_file, R.cpk_replace)
+    wp = R.get_file(cpk, "weapon_param.bin")
+    uh = table_header(wp, "UNIQUE")
+    units = [r[0] for r in table_rows(R.get_file(cpk, "unit_param.bin"), "UNIQUE")]
+    tables = {t: table_rows(wp, t) for t in set(PROJECTILE_TABLES.values()) | {"INFIGHT"}}
+    return {"rows": table_rows(wp, "UNIQUE"), "bc": uh.index("弾タイプ"), "pc": uh.index("個別パラメータID"),
+            "tables": tables, "headers": {t: [str(x) for x in table_header(wp, t)] for t in tables},
+            "units": units, "banks": unit_bank_hashes(cpk, R.get_file, units)}
+
+
+def apply_weapon_rows(cpk, spec, get_file, cpk_replace):
+    """weaponRows {weapon code: {"projectile": {column: value}, "melee": {suit code | "default": {column: value}}}}:
+    a weapon's table rows edited by weapon and suit instead of by row index (tableEdits), so they also reach the
+    rows new suits and new weapons get at build time. Columns: a unique column name or "#index".
+      projectile  the weapon's row of its projectile table (弾タイプ picks the table, 個別パラメータID the row). Shared
+                  with every weapon pointing at the same row: new weapons have their own (newWeapons own_rows).
+      melee       the swings (weapon_param INFIGHT) with the weapon's melee number on one suit. A suit without a row
+                  of its own for that number first gets one, a copy of the row it used (the default for its motion
+                  bank), so the change stays on that suit; the row is still shared by that suit's other weapons with
+                  the same number (new weapons have their own number). "default" = the default row itself, used by
+                  every suit without its own row.
+    Applied after newUnits, newWeapons and weaponTuning (which may change a weapon's melee number), before
+    tableEdits."""
+    wp = get_file(cpk, "weapon_param.bin")
+    uh = table_header(wp, "UNIQUE")
+    bc, pc = uh.index("弾タイプ"), uh.index("個別パラメータID")
+    wrows = table_rows(wp, "UNIQUE")
+    wcodes = [r[0] for r in wrows]
+    ucodes = [r[0] for r in table_rows(get_file(cpk, "unit_param.bin"), "UNIQUE")]
+    banks = None
+    _, ds, _ = _parse(wp)
+    ctypes = {x["name"]: x["ctypes"] for x in ds}
+
+    def cells_for(table, cells, where):
+        h = table_header(wp, table)
+        out = {}
+        for k, v in cells.items():
+            c = table_col(h, k, len(ctypes[table]), where)
+            if (ctypes[table][c] == 27) != isinstance(v, str):
+                raise ValueError(f"{where} {k}: {'text' if ctypes[table][c] == 27 else 'a number'} expected, got {v!r}")
+            out[c] = v
+        return out
+
+    for code, s in spec.items():
+        if code not in wcodes:
+            raise ValueError(f"weaponRows: no weapon {code!r}")
+        r = wrows[wcodes.index(code)]
+        bt, pid = r[bc], r[pc]
+        if s.get("projectile"):
+            t = PROJECTILE_TABLES.get(bt)
+            if not t or not 0 <= pid < len(table_rows(wp, t)):
+                raise ValueError(f"weaponRows {code}: it has no projectile row (弾タイプ {bt})")
+            wp = set_cells(wp, t, pid, cells_for(t, s["projectile"], f"weaponRows {code} projectile"))
+        for who, cells in (s.get("melee") or {}).items():
+            if bt != 11:
+                raise ValueError(f"weaponRows {code}: not a melee weapon (弾タイプ {bt})")
+            rows = table_rows(wp, "INFIGHT")
+            if who == "default":
+                at = infight_row(rows, pid)
+                if at is None or rows[at][1] != 0:
+                    raise ValueError(f"weaponRows {code}: melee number {pid} has no default row")
+            else:
+                if who not in ucodes:
+                    raise ValueError(f"weaponRows {code}: no suit {who!r}")
+                ui = ucodes.index(who)
+                if banks is None:
+                    banks = unit_bank_hashes(cpk, get_file, ucodes)
+                at = infight_row(rows, pid, ui, banks.get(ui))
+                if at is None:
+                    raise ValueError(f"weaponRows {code}: melee number {pid} has no row {who} could use")
+                if rows[at][1] != ui:  # its own row, a copy of the one it used
+                    wp = set_rows(wp, "INFIGHT", len(rows) + 1, template_row=at)
+                    wp = set_numbers(wp, "INFIGHT", {len(rows): {1: ui, 2: fnv1("0")}})
+                    at = len(rows)
+            cells = dict(cells or {})
+            hits = cells.pop("hits", None)
+            if cells:
+                wp = set_cells(wp, "INFIGHT", at, cells_for("INFIGHT", cells, f"weaponRows {code} melee {who}"))
+            for d, edit in (hits or {}).items():
+                wp = own_hit_rows(wp, at, d, cells_for, f"weaponRows {code} melee {who} hits {d}", edit)
+    return cpk_replace(cpk, "weapon_param.bin", wp)
+
+
+HIT_DIRECTIONS = ("front", "back", "left", "right")
+HIT_TABLES = {0: "SLASH", 1: "STRIKE"}
+
+
+def own_hit_rows(wp, at, direction, cells_for, where, edit):
+    """weaponRows melee "hits" {direction: {column: value}}: the hit volume of one swing (INFIGHT row `at`; block
+    front / back / left / right = the 4 swing directions) gets rows of its own: its SLASH (タイプ 0: an arc) or
+    STRIKE (タイプ 1: a thrust) row and the rows it chains to (次の軌跡) are copied to new last rows, every copy
+    edited, and the INFIGHT block pointed at the first copy. The originals are shared by many suits' swings.
+    SLASH: 当たり半径 hit radius, 半径 arc radius, 高さ height, 前後/左右オフセット, 傾き tilt, 開始角度/区間角度
+    start / sweep angle. STRIKE: 当たり半径, 射程 reach, 当たりの最大長さ, X / Y / Z start (Y = height), ヨー, ピッチ.
+    A value may be [operator, number]: ["min", 7] caps it, ["max", 5] raises it to at least that, ["add", 2]."""
+    if direction not in HIT_DIRECTIONS:
+        raise ValueError(f"{where}: the direction is one of {', '.join(HIT_DIRECTIONS)}")
+    d = HIT_DIRECTIONS.index(direction)
+    tcol, rcol = 21 + 5 * d, 22 + 5 * d
+    row = table_rows(wp, "INFIGHT")[at]
+    table = HIT_TABLES.get(row[tcol])
+    if table is None:
+        raise ValueError(f"{where}: swing type {row[tcol]} has no hit volume table")
+    h = [str(x) for x in table_header(wp, table)]
+    ncol = h.index("次の軌跡")
+    rows = table_rows(wp, table)
+    chain, r = [], row[rcol]
+    while 0 < r < len(rows) and r not in chain:  # 次の軌跡 0 ends a chain
+        chain.append(r)
+        r = rows[r][ncol]
+    if not chain:
+        raise ValueError(f"{where}: no {table} row {row[rcol]}")
+    ops = {k: v for k, v in edit.items() if isinstance(v, list)}
+    plain = cells_for(table, {k: v for k, v in edit.items() if k not in ops}, where)
+    opcols = {k: (table_col(h, k, len(h), where), v) for k, v in ops.items()}
+    base = len(rows)
+    wp = set_rows(wp, table, base + len(chain), template_row=chain[0])
+    for i, src in enumerate(chain):
+        vals = dict(enumerate(rows[src]))
+        vals[ncol] = base + i + 1 if i + 1 < len(chain) else 0
+        vals.update(plain)
+        for k, (c, (op, n)) in opcols.items():
+            if op not in ("min", "max", "add"):
+                raise ValueError(f"{where} {k}: the operator is min, max or add")
+            vals[c] = min(vals[c], n) if op == "min" else max(vals[c], n) if op == "max" else vals[c] + n
+        wp = set_numbers(wp, table, {base + i: vals})
+    return set_numbers(wp, "INFIGHT", {at: {rcol: base}})
+
+
 def apply_new_weapons(cpk, new, get_file, cpk_replace):
     """newWeapons [{code, from, name, suits, model_from, model_count}]: a new weapon that starts as a copy of `from`.
       model_from            optional weapon code: take its held model(s), their bones and stow positions instead
@@ -529,6 +823,10 @@ def apply_new_weapons(cpk, new, get_file, cpk_replace):
                             bullet_view_param 回転X/Y/Z are spin speeds only (no fixed tilt column): Y = flat spin
                             (Butterfly Edge 900), X = end over end.
       weapon_param UNIQUE   a new last row (copy of the donor, code replaced); the donor's LEVEL rows copied to it
+      own_rows              default true: the copy gets rows of its own, so tuning it never changes the donor or any
+                            other weapon: a melee weapon a new melee number (every INFIGHT row of the donor's number
+                            copied under it: the default rows and each suit's own swings), a projectile weapon its own
+                            row of its projectile table (own_weapon_rows). false = share the donor's rows.
       view                  optional {weapon_view_param UNIQUE column (name or "#index"): value} on the new row,
                             e.g. {"マズルSfx": "Mzl_MGV", "マズルSfx（スナイプ）": "Mzl_MGV_scp"} (the Scopedog's own
                             gun sound: a newEffects copy playing a newSounds cue)
@@ -558,6 +856,8 @@ def apply_new_weapons(cpk, new, get_file, cpk_replace):
             wp = set_rows(wp, "LEVEL", len(lv) + k + 1, template_row=i)
         wp = set_numbers(wp, "LEVEL", {len(lv) + k: {0: ni} for k in range(len(mine))})
         codes.append(code)
+        if w.get("own_rows", True):
+            wp = own_weapon_rows(wp, ni)
         hs, hn = fnv1(src), fnv1(code)
         vr = table_rows(vp, "UNIQUE")
         vi = [i for i, r in enumerate(vr) if r[0] == hs]

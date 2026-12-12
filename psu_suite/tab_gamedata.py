@@ -144,7 +144,8 @@ class GameDataTab:
         imgui.separator_text("Melee motions of its own")
         own = [(i, r) for i, r in enumerate(self.infight) if r[1] == urow]
         if not own:
-            imgui.text_disabled("None: its melee weapons use the default rows.")
+            imgui.text_disabled("None in the game's data: its melee weapons use the default rows (a new suit's "
+                                "rows are made at Save; Weapon Tuning > Melee swings edits them).")
         for i, r in own:
             if imgui.small_button(f"INFIGHT row {i}: melee no {r[0]}, N {r[23]}% / down {r[28]}% / side {r[33]}%, {r[38]}%##m{i}"):
                 self.show_melee(r[0], i)
@@ -328,7 +329,10 @@ class GameDataTab:
                    "(the down swing), left and right (side swings); damage factor in percent (the game's 100 / 130 / 75 / "
                    "75), cancel frames per direction, the down swing's move, the combo factors for hits 2-4 and melee "
                    "priority. Changes go into events.json tableEdits and the patch at Save. A row is shared by every "
-                   "weapon with that melee number on that suit.")
+                   "weapon with that melee number on that suit. " +
+                   "Only the game's own rows are listed here. To change "
+                   "one suit's swings with one weapon, or a new suit's or new weapon's, use Weapon Tuning > the weapon > "
+                   "\"Melee swings, suit by suit\": that makes the suit a row of its own, so no other suit changes.")
         else:
             i = self.melee_row
             r = rows[i]

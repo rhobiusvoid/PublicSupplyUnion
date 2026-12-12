@@ -433,6 +433,31 @@ def _copy_row(t, r):
     return len(t.rows) - 1
 
 
+MUTED = "_muted_"
+
+
+def mute_cues(bank_bytes, names):
+    """Silence cues by name: each listed cue (an exact name, or a name ending in * for every cue starting with the
+    rest) is renamed _muted_<name> in the bank's CueNameTable, so a lookup by the old name finds nothing and plays
+    nothing; the audio and every other cue stay as they are. -> (the whole bank, names muted)."""
+    bank = Bank(bank_bytes)
+    cn = bank.t("CueNameTable")
+    col = cn.col("CueName")
+    exact = {n for n in names if not n.endswith("*")}
+    prefixes = tuple(n[:-1] for n in names if n.endswith("*"))
+    done = []
+    for row in cn.rows:
+        name = row[col]
+        if name in exact or (prefixes and name.startswith(prefixes)):
+            row[col] = MUTED + name
+            done.append(name)
+    missing = sorted(exact - set(done))
+    if missing:
+        raise ValueError(f"muteCues: no cue {', '.join(missing[:5])} in the bank")
+    _put(bank, "CueNameTable", cn)
+    return to_bytes(bank.top, align=32), done
+
+
 def add_cue(bank, new_name, from_cue, adx, rate, nsamples, nch=1, wave=None):
     """A new cue `new_name` that plays `adx` (an ADX file, adx_encode) the way `from_cue` plays its sound: the
     source cue's sequence -> first track -> its note-on synth are copied, the synth's items replaced by one new

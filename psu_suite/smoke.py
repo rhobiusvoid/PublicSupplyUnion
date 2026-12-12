@@ -3,6 +3,7 @@ quits and prints what failed. Nothing is saved (Save is never pressed; edits sta
 
     PMU_SMOKE=1 python tools/app.py
 """
+import copy
 import sys
 import traceback
 
@@ -47,6 +48,23 @@ def steps(app):
         if not before:
             app.ev.pop("newWeapons")
         app.weapon_tuning_deleted("wa_pxy_99_99")
+
+    def wt_rows():
+        """weaponRows editor on the built tables: a stock melee weapon on one suit (edited, then undone)"""
+        import time
+        t0 = time.time()
+        while wt.preview()["data"] is None and wt.preview()["err"] is None and time.time() - t0 < 120:
+            time.sleep(0.5)
+        assert wt.preview()["err"] is None, wt.preview()["err"]
+        before = copy.deepcopy(app.ev.get("weaponRows"))
+        wt._rowsuit = {"at_gng_00_00": "gng_00"}
+        wt.draw_own_rows("at_gng_00_00")
+        wt.rows_entry("at_gng_00_00", True).setdefault("melee", {})["gng_00"] = {"#23": 120}
+        wt.draw_own_rows("at_gng_00_00")
+        wt.drop_rows_entry("at_gng_00_00", "melee", "gng_00")
+        assert app.ev.get("weaponRows") == before, app.ev.get("weaponRows")
+        for c in [w["code"] for w in app.ev.get("newWeapons", [])][:3]:
+            wt.draw_own_rows(c)
 
     def gd_all():
         gd.unit = "gng_00" if "gng_00" in app.P.levels else app.P.units()[0]
@@ -153,7 +171,7 @@ def steps(app):
         lt.cpk = None
 
     out += [("Launcher Files views", lf_all)]
-    out += [("Weapon Tuning views", wt_all), ("Game Data views", gd_all), ("Unit Changes views", ut_all),
+    out += [("Weapon Tuning views", wt_all), ("Weapon Tuning own rows", wt_rows), ("Game Data views", gd_all), ("Unit Changes views", ut_all),
             ("Saves views", sv_all), ("Situation suit editor", sit_all), ("Quick Events editor", qt_all),
             ("Battle Simulator waves", pv_all), ("Banners editor", ban_all)]
     return out
@@ -183,8 +201,8 @@ def attach(app, rp):
             hello_imgui.get_runner_params().app_shall_exit = True
             return
         if st["i"] == len(app.tabs) and st["f"] == 0:
-            print("smoke: unsaved changes after only looking at every tab:", app.dirty(), file=sys.stderr)
-            if app.dirty():
+            print("smoke: unsaved changes after only looking at every tab:", app.dirty(force=True), file=sys.stderr)
+            if app.dirty(force=True):
                 import json
                 a, b = app.tidy(copy.deepcopy(app.ev)), app.tidy(copy.deepcopy(app.saved))
                 print("  differing keys:", [k for k in set(a) | set(b) if a.get(k) != b.get(k)], file=sys.stderr)

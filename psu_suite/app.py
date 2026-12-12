@@ -74,10 +74,10 @@ class Suite:
         from . import tabs as T
         from . import tab_saves
         from . import tab_gamedata, tab_files
-        from . import tab_launcher
+        from . import tab_launcher, tab_stickers
         self.tabs = [CampaignsTab(self), BannersTab(self), PveTab(self), T.SituationsTab(self), T.RotationTab(self),
                      T.QuickTab(self), T.UnitsTab(self), T.WeaponTuningTab(self), T.SkillTuningTab(self),
-                     T.ShopTab(self), T.DPShopTab(self), T.MonthlyTab(self), tab_gamedata.GameDataTab(self), tab_files.FilesTab(self),
+                     T.ShopTab(self), T.DPShopTab(self), T.MonthlyTab(self), tab_stickers.StickersTab(self), tab_gamedata.GameDataTab(self), tab_files.FilesTab(self),
                      T.GiftsTab(self), tab_saves.SavesTab(self), tab_launcher.LauncherTab(self), T.ServerTab(self)]
 
     @property
@@ -184,8 +184,18 @@ class Suite:
                 t.tidy(ev)
         return ev
 
-    def dirty(self):
-        return self.tidy(copy.deepcopy(self.ev)) != self.tidy(copy.deepcopy(self.saved))
+    def dirty(self, force=False):
+        """events.json changed since the last save. Comparing means copying all of it (430 KB of JSON: about 70 ms),
+        so the window asks at most twice a second, and the saved side is copied once per save, not every frame."""
+        import time
+        c = self.__dict__.setdefault("_dirty", {"t": float("-inf"), "v": False, "of": None, "saved": None})
+        now = time.monotonic()
+        if not force and now - c["t"] < 0.5:
+            return c["v"]
+        if c["of"] is not self.saved:
+            c["of"], c["saved"] = self.saved, self.tidy(copy.deepcopy(self.saved))
+        c["t"], c["v"] = now, self.tidy(copy.deepcopy(self.ev)) != c["saved"]
+        return c["v"]
 
     def other_unsaved(self):
         return [t.title for t in self.tabs if hasattr(t, "changed") and t.changed()]
@@ -267,7 +277,7 @@ class Suite:
         if self.job is not None:
             self.dlg.info("The data patch is still being built. Close the window when Save is done.")
             return
-        pending = (["events.json"] if self.dirty() else []) + self.other_unsaved()
+        pending = (["events.json"] if self.dirty(force=True) else []) + self.other_unsaved()
         if not pending:
             self.quit()
             return
@@ -456,6 +466,70 @@ class CampaignsTab:
             U.row("Ends")
             date_input("##hg_end", h, "end")
             imgui.end_table()
+
+        imgui.separator_text("Progression (paint unlock, hangar time, Expansion Facility engineers, quit penalty)")
+        pr = {**E.PROGRESSION_STOCK, **ev.get("progression", {})}
+        changed = False
+        if U.form("pr"):
+            U.row("Paint unlocks at rank")
+            ch, v = U.num_input("##pr_paint", pr["paintFromRank"], int, 1, 15, width=80)
+            if ch:
+                pr["paintFromRank"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("1 = from the start, 3 = Lance Corporal (stock)")
+            U.row("Hangar hours")
+            ch, v = U.num_input("##pr_hangar", pr["hangarHours"], int, 5, 70, width=80)
+            if ch:
+                pr["hangarHours"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled(f"stock 70; skip = {max(1, -(-int(pr['hangarHours']) // 5))} Mechanic Tickets (5 h each)")
+            U.row("Hangar boost steps max")
+            ch, v = U.num_input("##pr_boost", pr["hangarBoostMax"], int, 9, 999, width=80)
+            if ch:
+                pr["hangarBoostMax"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("stock 9 (= 10x); the game still stops at what fills the MS. Needs the launcher's stub")
+            U.row("Engineers give Lv5 only")
+            ch, v = imgui.checkbox("##pr_lv5", bool(pr["engineersLv5Only"]))
+            if ch:
+                pr["engineersLv5Only"], changed = v, True
+            U.row("Engineer use goals %")
+            ch, v = U.num_input("##pr_goals", pr["engineerGoalPercent"], int, 1, 100, width=80)
+            if ch:
+                pr["engineerGoalPercent"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("uses needed for each engineer's DP / coin / Great Success bonus; 100 = stock")
+            U.row("Every outfit in battle")
+            ch, v = imgui.checkbox("##pr_clothes", bool(pr["clothesEverywhere"]))
+            if ch:
+                pr["clothesEverywhere"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("T-shirts, event hats etc. wearable in ground and space battles (balaclava in space)")
+            U.row("Quit penalty")
+            ch, v = imgui.checkbox("##pr_quit", bool(pr["quitPenalty"]))
+            if ch:
+                pr["quitPenalty"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("off = no retire points, sortie bans or reward cuts in the game (system_param BR_ENABLE)")
+            imgui.end_table()
+        if changed:
+            ev["progression"] = pr
+        U.note("Paint unlock = force_class_unlock_param; the 0-255 paint sliders come from the launcher's stub DLL.")
+
+        imgui.separator_text("HARO Facilities menu (lobby only; gray in queues, rooms and inside facilities)")
+        from . import uiscript
+        cur = [e for e in ev.get("lobbyShortcuts") or [] if e in uiscript.FACILITIES]
+        names = {"sortie": "Sortie Counter", "supply": "Supply Counter", "clanTerminal": "Clan Terminal",
+                 "clanCamp": "Clan Camp", "hangar": "Hangar", "simulator": "Battle Simulator", "salon": "Beauty Salon",
+                 "rewards": "Rewards Center"}
+        for i, key in enumerate(uiscript.FACILITIES):
+            if i % 4:
+                imgui.same_line()
+            ch, v = imgui.checkbox(f"{names.get(key, key)}##fac_{key}", key in cur)
+            if ch:
+                cur = cur + [key] if v else [e for e in cur if e != key]
+                ev["lobbyShortcuts"] = cur
+        U.note("Rows appear in the order they were ticked. The stub opens them as if the NPC was talked to.")
 
         imgui.separator_text("Bonus Days (also runs the Limited Missions below)")
         if U.form("gd"):

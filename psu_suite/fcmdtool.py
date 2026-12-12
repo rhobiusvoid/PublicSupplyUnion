@@ -95,6 +95,28 @@ class Fcmd:
             self.index[name] = len(self.tables)
             self.tables.append((name, rows))
 
+    def drop_groups(self, labels, tables=None):
+        """Remove command groups by label: a group is a label command (id 0, e.g. 斬撃 "slash") and the commands after
+        it up to the next label (its bone, offsets and the effect itself). In all tables or only those whose name
+        starts with one of `tables`. The Scopedog's pilebunker swings (Delta Kai clips renamed to letter d) ran the
+        Zaku model's own d-swing slash trails. -> number of groups removed."""
+        n = 0
+        labels = set(labels)
+        for i, (name, rows) in enumerate(self.tables):
+            if tables and not name.startswith(tuple(tables)):
+                continue
+            keep, drop = [], False
+            for row in rows:
+                cid, ent = row
+                if cid == 0:
+                    drop = any(s in labels for s in self.strings_of(cid, ent).values())
+                    n += drop
+                if not drop:
+                    keep.append(row)
+            if len(keep) != len(rows):
+                self.tables[i] = (name, keep)
+        return n
+
     def rename_strings(self, mapping, tables=None):
         """Point every string parameter equal to a key of mapping {old: new} at the new string (sounds, effects:
         a suit's own drive / step / landing sounds), in all tables or only those whose name starts with one of

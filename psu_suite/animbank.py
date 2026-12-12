@@ -333,6 +333,32 @@ def clip_set_lengths(clip, lengths):
     return bytes(b)
 
 
+def clip_rebase(clip, shifts):
+    """shifts {bone index: (dx, dy, dz)}: those bones' ANIMATED translation tracks moved by the shift. Such a track's
+    keys are offsets from its rest value (a Zaku II shooting clip: rest = the weapon joint's offset, keys within a few
+    hundredths), so moving the rest value moves the whole slide: a clip that slides a weapon joint about the donor's
+    offset slides it about the built model's (the gun stays in the hand). Static tracks: clip_set_lengths."""
+    if clip[:7] != b"BFANIMH" or not shifts:
+        return clip
+    b = bytearray(clip)
+    nb, nt = struct.unpack_from("<II", b, 0x40)
+    to = struct.unpack_from("<Q", b, 0x28)[0]
+    bmap = struct.unpack_from(f"<{nb}H", b, 0x90)
+    for i, d in shifts.items():
+        t = bmap[i] & 0x1FFF if i < nb else 0x1FFF
+        if t == 0x1FFF or t >= nt:
+            continue
+        o = to + 0x50 * t
+        slots = struct.unpack_from("<16H", b, o + 0x30)
+        if any(slots[2 * s + 1] for s in (3, 4, 5)):
+            rest = struct.unpack_from("<3f", b, o + 20)
+            struct.pack_into("<3f", b, o + 20, *(rest[k] + d[k] for k in range(3)))
+    return bytes(b)
+
+
+REBASE = ("RightWeapon", "LeftWeapon")  # joints whose clips slide them about their offset (the weapons in the hands)
+
+
 def set_joints(files, joints, skel_files=None):
     """A bank's (or an aim pack's) files with these bones ({name: local translation}) moved: in the skeleton and in
     every clip. skel_files: the bank whose skeleton names the bones (an aim pack has none of its own)."""
@@ -341,7 +367,13 @@ def set_joints(files, joints, skel_files=None):
     sk = Skel(sb)
     lengths = {sk.index[(n.lower(), 0)]: tuple(t) for n, t in joints.items()
                if (n.lower(), 0) in sk.index}  # model-only nodes (effect points, extras) have no bone
-    out = {n: (clip_set_lengths(c, lengths) if is_clip(n) else c) for n, c in files.items()}
+    shifts = {}
+    for n in REBASE:
+        i = sk.index.get((n.lower(), 0))
+        if i in lengths:
+            old = struct.unpack_from("<3f", sb, 0x90 + 0x60 * i + 0x50)
+            shifts[i] = tuple(lengths[i][k] - old[k] for k in range(3))
+    out = {n: (clip_rebase(clip_set_lengths(c, lengths), shifts) if is_clip(n) else c) for n, c in files.items()}
     if skel_files is None:
         b = bytearray(sb)
         for i, t in lengths.items():
@@ -350,20 +382,176 @@ def set_joints(files, joints, skel_files=None):
     return out
 
 
+def clip_scale(clip, f, animated_only=False):
+    """every translation of a clip (rest values, keys, slopes) times f: the clip for a suit f times the size.
+    animated_only: only tracks that animate translation (a clip copied in with keep_lengths has the static ones at
+    the receiving skeleton's lengths already). Keys are rewritten in place; a key run two curves share is scaled
+    once."""
+    if clip[:7] != b"BFANIMH" or f == 1.0:
+        return clip
+    b = bytearray(clip)
+    nt = struct.unpack_from("<I", b, 0x44)[0]
+    to, ko = struct.unpack_from("<2Q", b, 0x28)
+    done = set()
+    for t in range(nt):
+        o = to + 0x50 * t
+        flags = struct.unpack_from("<I", b, o)[0]
+        slots = struct.unpack_from("<16H", b, o + 0x30)
+        animated = any(slots[2 * s + 1] for s in (3, 4, 5))
+        if animated_only and not animated:
+            continue
+        struct.pack_into("<3f", b, o + 20, *(v * f for v in struct.unpack_from("<3f", b, o + 20)))
+        for s in (3, 4, 5):
+            start, n = slots[2 * s], slots[2 * s + 1]
+            if not n or start in done:
+                continue
+            done.add(start)
+            k0 = ko + 16 * start
+            if flags & (0x400 << s):
+                for i in range(n):
+                    fr, v, m = struct.unpack_from("<3f", b, k0 + 12 * i)
+                    struct.pack_into("<3f", b, k0 + 12 * i, fr, v * f, m * f)
+            else:
+                for i in range(n):
+                    fr, v, m = struct.unpack_from("<H2e", b, k0 + 6 * i)
+                    struct.pack_into("<H2e", b, k0 + 6 * i, fr, v * f, m * f)
+    return bytes(b)
+
+
+def scale_bank(files, f):
+    """a bank's files for a suit f times the size: skeleton bind translations and every clip's translations"""
+    out = {n: clip_scale(c, f) if is_clip(n) else c for n, c in files.items()}
+    sname = next(n for n in files if n.endswith("_skel.bin"))
+    b = bytearray(files[sname])
+    for i in range(Skel(files[sname]).n):
+        o = 0x90 + 0x60 * i + 0x50
+        struct.pack_into("<3f", b, o, *(v * f for v in struct.unpack_from("<3f", b, o)))
+    out[sname] = bytes(b)
+    return out
+
+
+def clip_still(clip, bones):
+    """a clip with these bones (skeleton indices) held at their rest rotation (0, 0, 0) all through: rotation rest
+    values zeroed, rotation curves dropped (their keys stay, unreferenced). Translations untouched."""
+    if clip[:7] != b"BFANIMH" or not bones:
+        return clip
+    b = bytearray(clip)
+    nb, nt = struct.unpack_from("<2I", b, 0x40)
+    to = struct.unpack_from("<Q", b, 0x28)[0]
+    bmap = struct.unpack_from(f"<{nb}H", b, 0x90)
+    for i in bones:
+        t = bmap[i] & 0x1FFF if i < nb else 0x1FFF
+        if t == 0x1FFF or t >= nt:
+            continue
+        o = to + 0x50 * t
+        flags = struct.unpack_from("<I", b, o)[0]
+        for s in (0, 1, 2):
+            flags &= ~((0x400 << s) | (2 << s))
+            struct.pack_into("<2H", b, o + 0x30 + 4 * s, 0, 0)
+        struct.pack_into("<I", b, o, flags)
+        struct.pack_into("<3f", b, o + 8, 0.0, 0.0, 0.0)
+    return bytes(b)
+
+
+def still_bank(files, names):
+    """every clip of a bank with these bones (names) held at rest rotation (a built model whose rest pose is the pose
+    they should keep, e.g. fingers built closed round a grip)"""
+    sname = next(n for n in files if n.endswith("_skel.bin"))
+    sk = Skel(files[sname])
+    idx = [sk.index[(n.lower(), 0)] for n in names if (n.lower(), 0) in sk.index]
+    return {n: clip_still(c, idx) if is_clip(n) else c for n, c in files.items()}
+
+
+def model_joints(bank, new_units):
+    """bank_joints split: ({bone: local translation}, size factor "_scale", bones held at rest "_still")"""
+    j = dict(bank_joints(bank, new_units))
+    j.pop("_melee", None)
+    return j, float(j.pop("_scale", 1.0)), list(j.pop("_still", []))
+
+
+MELEE_STANCE = ("x0_", "x1_")  # clips of the melee stance (weapon アニメカテゴリ 23 = x: a melee weapon drawn)
+
+
+def melee_pose(bank, new_units):
+    """joints.json "_melee" {bone: [rx, ry, rz] degrees}: rotations those bones hold in the melee stance's clips (a
+    built model's fist: its fingers otherwise keep the gun grip, _still)"""
+    return dict(bank_joints(bank, new_units).get("_melee") or {})
+
+
+def clip_pose(clip, rots):
+    """a clip with these bones (skeleton index: (rx, ry, rz) degrees) held at that rotation all through (as
+    clip_still, which holds 0)"""
+    if clip[:7] != b"BFANIMH" or not rots:
+        return clip
+    b = bytearray(clip_still(clip, list(rots)))
+    nb, nt = struct.unpack_from("<2I", b, 0x40)
+    to = struct.unpack_from("<Q", b, 0x28)[0]
+    bmap = struct.unpack_from(f"<{nb}H", b, 0x90)
+    for i, r in rots.items():
+        t = bmap[i] & 0x1FFF if i < nb else 0x1FFF
+        if t == 0x1FFF or t >= nt:
+            continue
+        struct.pack_into("<3f", b, to + 0x50 * t + 8, *(float(v) for v in r))
+    return bytes(b)
+
+
+def melee_bank(files, pose, skel_files=None):
+    """every melee-stance clip of a bank (or aim pack: skel_files names the bones) with pose {bone: rotation}"""
+    sb = skel_files or files
+    sk = Skel(sb[next(n for n in sb if n.endswith("_skel.bin"))])
+    rots = {sk.index[(n.lower(), 0)]: r for n, r in pose.items() if (n.lower(), 0) in sk.index}
+    return {n: clip_pose(c, rots) if is_clip(n) and n.startswith(MELEE_STANCE) else c for n, c in files.items()}
+
+
+def built_aim(aim_files, bank, new_units, bank_files, donor_files):
+    """A new suit's aim pack (the donor's unit/ms/aim/<donor>_aim.fpk files) made like its bank (build_banks): for a
+    built model, every clip scaled with it (_scale), its joints moved (weapon tracks rebased) and its _still bones
+    (fingers) held at rest. The aim clips carry the upper body's finger poses too, so without this the fingers took
+    the donor's grip whenever the suit aimed. bank_files: the built bank (its skeleton names the bones); donor_files:
+    the donor's bank (weapon tracks slide about its offsets, scaled)."""
+    joints, f, still = model_joints(bank, new_units)
+    files = dict(aim_files)
+    if f != 1.0:
+        files = {n: clip_scale(c, f) if is_clip(n) else c for n, c in files.items()}
+    if joints:
+        sk = Skel(bank_files[next(n for n in bank_files if n.endswith("_skel.bin"))])
+        dsb = donor_files[next(n for n in donor_files if n.endswith("_skel.bin"))]
+        dsk = Skel(dsb)
+        lengths = {sk.index[(n.lower(), 0)]: tuple(t) for n, t in joints.items() if (n.lower(), 0) in sk.index}
+        shifts = {}
+        for n in REBASE:
+            i, j = sk.index.get((n.lower(), 0)), dsk.index.get((n.lower(), 0))
+            if i in lengths and j is not None:
+                old = struct.unpack_from("<3f", dsb, 0x90 + 0x60 * j + 0x50)
+                shifts[i] = tuple(lengths[i][k] - old[k] * f for k in range(3))
+        files = {n: clip_rebase(clip_set_lengths(c, lengths), shifts) if is_clip(n) else c for n, c in files.items()}
+    if still:
+        sk = Skel(bank_files[next(n for n in bank_files if n.endswith("_skel.bin"))])
+        idx = [sk.index[(n.lower(), 0)] for n in still if (n.lower(), 0) in sk.index]
+        files = {n: clip_still(c, idx) if is_clip(n) else c for n, c in files.items()}
+    pose = melee_pose(bank, new_units)
+    if pose:
+        files = melee_bank(files, pose, bank_files)
+    return files
+
+
 def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
     """events.json animCopies [{from, to, clips: [prefixes], replace, rename: {from prefix: to prefix}, supersede}]
     -> ({bank: .fpk bytes}, [report lines]).
     Copies into the same suit (or suits sharing a bank) stack in list order. New suits' own banks (new_banks) are
     always built, copies or not."""
     idx = idx or G.index()
-    files, report = {}, []  # game files are read without the game folder's loose overrides: those are our last output
+    files, report, scale, still = {}, [], {}, {}  # game files are read without the game folder's loose overrides
     seeds = new_banks(new_units, idx, data)
 
     def bank(b):
         if b not in files:
             files[b] = (seed_bank(b, seeds[b], idx) if b in seeds
                         else fpk_read(G.read(bank_path(b), idx=idx, overrides=False)))
-            joints = bank_joints(b, new_units) if b in seeds else {}
+            joints, scale[b], still[b] = model_joints(b, new_units) if b in seeds else ({}, 1.0, [])
+            if scale[b] != 1.0:  # a model built at another size: every motion scaled with it
+                files[b] = scale_bank(files[b], scale[b])
+                report.append(f"{b}: motions scaled x{scale[b]:.4f} for the built model")
             if joints:  # before any copy, so copied clips take the new lengths too (retarget keep_lengths)
                 files[b] = set_joints(files[b], joints)
                 report.append(f"{b}: joints of the built model ({', '.join(joints)})")
@@ -378,6 +566,23 @@ def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
         sb = bank(sbank) if sbank in seeds else fpk_read(G.read(bank_path(sbank), idx=idx, overrides=False))
         files[dbank], copied, skipped = copy_clips(files[dbank], sb, c["clips"], replace=c.get("replace", False),
                                                    rename=c.get("rename"), supersede=c.get("supersede", False))
+        f = scale.get(dbank, 1.0) / scale.get(sbank, 1.0)
+        if f != 1.0:  # copied clips keep the source's moving translations (hips height...): to this suit's size
+            for n in copied:
+                files[dbank][n] = clip_scale(files[dbank][n], f, animated_only=True)
+        if dbank in seeds:  # clips sliding the weapon joints: about the built model's offsets, not the source's
+            dsb = files[dbank][next(n for n in files[dbank] if n.endswith("_skel.bin"))]
+            ssb = sb[next(n for n in sb if n.endswith("_skel.bin"))]
+            dsk, ssk = Skel(dsb), Skel(ssb)
+            shifts = {}
+            for bn in REBASE:
+                i, j = dsk.index.get((bn.lower(), 0)), ssk.index.get((bn.lower(), 0))
+                if i is not None and j is not None:
+                    dt = struct.unpack_from("<3f", dsb, 0x90 + 0x60 * i + 0x50)
+                    st = struct.unpack_from("<3f", ssb, 0x90 + 0x60 * j + 0x50)
+                    shifts[i] = tuple(dt[k] - st[k] * f for k in range(3))
+            for n in copied:
+                files[dbank][n] = clip_rebase(files[dbank][n], shifts)
         report.append(f"{c['from']} -> {c['to']} ({dbank}): {len(copied)} clips" +
                       (f", {len(skipped)} kept (already there)" if skipped else ""))
     if imports:  # events.json motionImports [{unit, clips: {game clip base: source clip}, source}] (psu.motion.retarget)
@@ -389,7 +594,15 @@ def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
             if key not in sources:
                 sources[key] = motion_source(imp.get("source"))
             files[b] = retarget.apply(bank(b), imp["clips"], sources[key], report,
-                                      joints=bank_joints(b, new_units) or None)
+                                      joints=model_joints(b, new_units)[0] or None)
+    for b, names in still.items():  # last: copied and imported clips too
+        if names:
+            files[b] = still_bank(files[b], names)
+            report.append(f"{b}: {', '.join(names)} held at rest in every clip (the built model's pose)")
+        pose = melee_pose(b, new_units) if names else {}
+        if pose:
+            files[b] = melee_bank(files[b], pose)
+            report.append(f"{b}: melee stance clips: {', '.join(pose)} posed (the built model's fist)")
     return {b: fpk_write(f) for b, f in files.items()}, report
 
 

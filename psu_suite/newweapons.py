@@ -99,11 +99,16 @@ def read_game_or_built(path):
 
 
 def fcmd_renames(ev, built):
-    """events.json fcmdRenames [{model, strings: {old: new}, tables: [name prefixes] (optional)}]: a suit model's
-    own sounds and effects, renamed in its fcmd (fcmdtool.Fcmd.rename_strings), applied after fcmd_copies (built:
-    the files built so far, by game-folder path). The Scopedog: SE_MS_DRIVE_ZE_* -> its own servo cues, Walk_10Z /
-    Run_10Z -> its own step effects (newEffects copies), SE_MS_JET_START in the dash tables -> the Grindwheel start.
-    New cue names come from newSounds, new effect names from newEffects. -> {game path: bytes}"""
+    """events.json fcmdRenames [{model, strings: {old: new}, tables: [name prefixes] (optional), clone: {new table:
+    source table} (optional), drop: [labels] (optional)}]: a suit model's own sounds and effects, changed in its fcmd,
+    applied in list order after fcmd_copies (built: the files built so far, by game-folder path).
+      strings  renamed (fcmdtool.Fcmd.rename_strings). The Scopedog: SE_MS_DRIVE_ZE_* -> its own servo cues, Walk_10Z
+               / Run_10Z -> its own step effects (newEffects copies), SE_MS_JET_START in the dash tables -> the
+               Grindwheel start. New cue names come from newSounds, new effect names from newEffects.
+      clone    copies of whole tables under new names (at most 15 bytes), made first, e.g. a sub-list the clip
+               tables run (command 110/111) that is then changed for one mode only.
+      drop     command groups removed by label (fcmdtool.Fcmd.drop_groups), e.g. 斬撃 = a swing's slash trail.
+    `tables` limits strings and drop to tables whose names start with one of the prefixes. -> {game path: bytes}"""
     from . import fcmdtool as F
     out = {}
     for r in ev.get("fcmdRenames", []):
@@ -111,7 +116,15 @@ def fcmd_renames(ev, built):
         if path not in out:
             prev = built.get(f"{G.OVERRIDE}/{path}")
             out[path] = F.read(prev if prev is not None else read_game_or_built(path))
-        out[path].rename_strings(r.get("strings") or {}, r.get("tables"))
+        f = out[path]
+        for new, src in (r.get("clone") or {}).items():
+            if src not in f.index:
+                raise ValueError(f"fcmdRenames {r['model']}: no table {src!r} to clone")
+            f.set_table(new, [[cid, ent] for cid, ent in f.tables[f.index[src]][1]])
+        if r.get("strings"):
+            f.rename_strings(r["strings"], r.get("tables"))
+        if r.get("drop"):
+            f.drop_groups(r["drop"], r.get("tables"))
     return {p: F.write(f) for p, f in out.items()}
 
 
@@ -157,10 +170,10 @@ def wanted(ev, report=None):
         # inside): without them the suit's arms don't follow the reticle
         for bank, donor in animbank.new_banks(ev.get("newUnits"), G.index()).items():
             aim = G.read(f"unit/ms/aim/{donor}_aim.fpk", overrides=False)
-            joints = animbank.bank_joints(bank, ev.get("newUnits"))
-            if joints:  # a built model's moved joints (its bank has them already)
-                aim = animbank.fpk_write(animbank.set_joints(animbank.fpk_read(aim), joints,
-                                                               animbank.fpk_read(banks[bank])))
+            if animbank.bank_joints(bank, ev.get("newUnits")):  # a built model: scaled, joints, still fingers
+                aim = animbank.fpk_write(animbank.built_aim(
+                    animbank.fpk_read(aim), bank, ev.get("newUnits"), animbank.fpk_read(banks[bank]),
+                    animbank.fpk_read(G.read(animbank.bank_path(donor), overrides=False))))
             out[f"{G.OVERRIDE}/unit/ms/aim/{bank}_aim.fpk"] = aim
         if report is not None:
             report += lines
@@ -174,6 +187,32 @@ def wanted(ev, report=None):
         from . import acbfile
         out[f"{G.OVERRIDE}/{acbfile.SE_BANK}"] = acbfile.new_sounds(G.read(acbfile.SE_BANK, overrides=False),
                                                                      ev["newSounds"])
+    if ev.get("stickers"):  # your sticker art (stickers.py): decal + both icons per slot
+        from . import stickers
+        for path, b in stickers.files(ev, report).items():
+            out[f"{G.OVERRIDE}/{path}"] = b
+    knock = [c for c in ev.get("knockbackMelee") or [] if not c.startswith("_")]
+    if knock:  # melee weapon codes whose hits send the target flying; the launcher's stub DLL reads this list
+        out[f"{G.OVERRIDE}/pmu/knockback.txt"] = ("\n".join(knock) + "\n").encode("ascii")
+    focus2 = {a: b for a, b in (ev.get("focus2") or {}).items() if not a.startswith("_")}
+    if focus2:  # 2nd-stage focus pairs "<base> <partner>"; the stub DLL hooks the exe's pair function with them
+        out[f"{G.OVERRIDE}/pmu/focus2.txt"] = "".join(f"{a} {b}\n" for a, b in focus2.items()).encode("ascii")
+    shortcuts = [e for e in ev.get("lobbyShortcuts") or [] if not e.startswith("_")]
+    boost = int((ev.get("progression") or {}).get("hangarBoostMax", 9))
+    if shortcuts or boost > 9:  # UI archives: the lobby menu's Facilities item, the hangar's boost limits (uiscript)
+        from . import uiscript
+        out.update(uiscript.ui_packs(shortcuts, boost))
+    if shortcuts:  # the stub DLL hooks the Facilities item with this file
+        out[f"{G.OVERRIDE}/pmu/haro_facilities.txt"] = ("\n".join(shortcuts) + "\n").encode("ascii")
+    if boost > 9:  # the stub DLL raises the exe's boost cap (rva 0x9aaac0) to this
+        out[f"{G.OVERRIDE}/pmu/hangar_boost.txt"] = f"{boost}\n".encode("ascii")
+    for bank_path, names in (ev.get("muteCues") or {}).items():  # {"sound/voice.acb": [cue names, "prefix*"]}
+        if bank_path.startswith("_"):
+            continue
+        from . import acbfile
+        prev = out.get(f"{G.OVERRIDE}/{bank_path}")
+        out[f"{G.OVERRIDE}/{bank_path}"] = acbfile.mute_cues(
+            prev if prev is not None else G.read(bank_path, overrides=False), names)[0]
     idx = G.index() if (nws or nus or ev.get("newProjectiles")) else None
     for k, p in enumerate(ev.get("newProjectiles", [])):
         if p.get("model"):
@@ -262,6 +301,9 @@ def wanted(ev, report=None):
                 texts["$wpind_" + c] = w.get("short") or w["name"]
             if w.get("brief"):
                 texts["$brief_" + c] = w["brief"]
+        if ev.get("stickers"):
+            from . import stickers
+            texts.update(stickers.texts(ev))
         texts.update({k: v for k, v in ov.get(lang, {}).items() if not k.startswith("_")})
         try:
             out[f"{G.OVERRIDE}/language/{lang}/{langfile.FILE}"] = langfile.apply(b, texts)[0]

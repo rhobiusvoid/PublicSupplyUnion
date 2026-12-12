@@ -126,6 +126,30 @@ class Bank:
         self.mask_name = new + self.mask_name[len(self.name):]
         self.name = new
 
+    def scale(self, factor):
+        """Resize every motion for a suit `factor` times the size (a smaller or bigger suit on this bank): the
+        skeleton's bind translations and every clip's translations (rest values, keys and slopes) are multiplied;
+        rotations stay. Clips keep their own key data otherwise (a changed curve is appended). -> clips changed."""
+        sk = self.skeleton
+        for i in range(sk.n):
+            sk.set_bind_translation(i, [v * factor for v in sk.bind_translation(i)])
+        self.pack[self.skel_name] = sk.to_bytes()
+        changed = 0
+        for name in self.clip_names():
+            c = self.clip(name)
+            for t in c.tracks:
+                r = t.rest
+                r[3:6] = [v * factor for v in r[3:6]]
+                t.rest = r
+                for s in C.TRANSLATION:
+                    keys = c.curve_keys(t, s)
+                    if keys:
+                        c.set_curve_keys(t, s, [(f, v * factor, m * factor) for f, v, m in keys],
+                                         use_float=t.is_float(s))
+            self.pack[name] = c.to_bytes()
+            changed += 1
+        return changed
+
     # ---------------------------------------------------------------- copying between banks
     def copy_from(self, src, names, rename=None, replace=False, keep_lengths=True, supersede=False):
         """Copy clips from Bank src, retargeted to this bank's skeleton. -> (copied, skipped) names.
