@@ -59,6 +59,27 @@ TEXT_KEYS = ("$weapon_", "$wpind_", "$ruby_", "$icon_", "$brief_")
 LANGS = ("us", "cn", "hk", "kr", "tw", "jp")
 
 
+
+def palette_edit(palt, edit):
+    """a <code>_palt.bin (the paint screen's DEFAULT set: 16 RGBA bytes, entry n = paint region n, i.e. chg_n2
+    alpha >> 4; then 16 RGBA second colours, 16 f32 specular, 16 f32 highlight, weathering...) with newUnits
+    "palette": {"colors": {"7": [r, g, b] | [r, g, b, a]}, "specular": {"7": 0.3}, "highlight": {"7": 0.5},
+    "weathering": 0.5}.
+    Without it the copy keeps the donor's colours (12-15: the Scopedog's DEFAULT showed the Zaku's)."""
+    if not edit:
+        return palt
+    import struct
+    b = bytearray(palt)
+    for k, c in (edit.get("colors") or {}).items():
+        i = int(k)
+        b[4 * i:4 * i + len(c)] = bytes(int(max(0, min(255, round(x)))) for x in c)
+    for key, base in (("specular", 128), ("highlight", 192)):
+        for k, v in (edit.get(key) or {}).items():
+            struct.pack_into("<f", b, base + 4 * int(k), float(v))
+    if edit.get("weathering") is not None:  # the default set's WEATHERING slider (0-1; the Zaku's 0.35)
+        struct.pack_into("<f", b, 256, float(edit["weathering"]))
+    return bytes(b)
+
 def unit_model(code, ev):
     """The model a suit wears (unit_view_param ユニットモデル; a new suit's look or its donor's)."""
     from . import columns as C
@@ -230,7 +251,7 @@ def wanted(ev, report=None):
         for u in nus:
             src = pal.get(f"{u['from']}_palt.bin")
             if src is not None and not u.get("form_of"):
-                pal[f"{u['code']}_palt.bin"] = src
+                pal[f"{u['code']}_palt.bin"] = palette_edit(src, u.get("palette"))
         if len(pal) > n:
             out[f"{G.OVERRIDE}/{defcol}"] = animbank.fpk_write(pal)
     for u in nus:

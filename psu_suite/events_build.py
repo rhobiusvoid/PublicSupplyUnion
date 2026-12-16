@@ -66,6 +66,8 @@ events.json (edited by hand or with tools/events_model.py):
                    pool (rotation.rotation_config); missing = the defaults in rotation.py. "seed" = map seed.
   progression      paint unlock rank, hangar hours, engineers Lv5 only, engineer use goals % (apply_progression);
                    missing keys = stock.
+  globalSkills     {"skills": [skill code | "#row"], "enhancement78": bool}: skills on every suit (apply_global_skills):
+                   Hangar Enhancement stages 7-8 emptied + free (first two skills), then hidden slots 30-32.
   stickers         {"dec_NNN": {"name": ...}}: your sticker art in a slot (stickers.py; art in data/stickers)
   tableEdits       {file: {table: {row: {column: value}}}}: any cell of any param table (column = unique name or
                    "#index"), applied after everything else. The suit's per-direction melee data (weapon_param
@@ -446,9 +448,13 @@ def apply(cpk, ev, get_file, cpk_replace):
         cpk = cpk_replace(cpk, "outgame_param.bin", add_header_rows(og, uiscript.header_rows(ev["lobbyShortcuts"])))
     if ev.get("progression"):
         cpk = apply_progression(cpk, ev["progression"], get_file, cpk_replace)
+    if ev.get("globalSkills"):  # after newUnits / units / situations: their level rows get them too
+        cpk = apply_global_skills(cpk, ev["globalSkills"], get_file, cpk_replace)
     if ev.get("stickers"):  # free sticker slots go on sale (stickers.py)
         from . import stickers
         cpk = stickers.apply_rows(cpk, ev, get_file, cpk_replace)
+    if ev.get("animRows"):  # before tableEdits, which may tune the new rows
+        cpk = apply_anim_rows(cpk, ev["animRows"], get_file, cpk_replace)
     if ev.get("tableEdits"):
         cpk = apply_table_edits(cpk, ev["tableEdits"], get_file, cpk_replace)
     cpk = unsell_special_levels(cpk, get_file, cpk_replace)
@@ -462,9 +468,10 @@ def apply(cpk, ev, get_file, cpk_replace):
 
 
 PROGRESSION_STOCK = {"paintFromRank": 3, "hangarHours": 70, "engineersLv5Only": False, "engineerGoalPercent": 100,
-                     "quitPenalty": True, "hangarBoostMax": 9, "clothesEverywhere": False}
+                     "quitPenalty": True, "hangarBoostMax": 9, "clothesEverywhere": False, "badgesEasy": False}
 HANGAR_TABLES = ("HNG_ABI_01", "HNG_ABI_02", "HNG_ABI_03")
 ENGINEER_GOAL_TABLES = tuple(f"EXP_DEVSUB{i:02d}" for i in range(1, 9))
+BADGE_TABLES = tuple(f"BDG_{c:02d}_{cost}" for c in range(3) for cost in range(100, 751, 50))
 
 
 def apply_progression(cpk, pr, get_file, cpk_replace):
@@ -486,6 +493,12 @@ def apply_progression(cpk, pr, get_file, cpk_replace):
                            suits) and 2 (space battle: normal suits); T-shirts and event accessories have neither.
                            Rows with flag 0 (NPC bodies, dummies) are left alone. Bits read from the item lists
                            2026-12-12, untested in game.
+      badgesEasy           Badge Challenge (favorite suits): buddy_badge_param BDG_<category>_<cost> (3 suit categories x
+                           costs 100-750 = 42 tables, read by exe 0x1409c48c0), 7 rows = the 7 badges (Wins, Total
+                           Score, Damage Dealt, Assist Score, Rival / Basic / Ace Wins), columns [value a match must
+                           reach, bronze, silver, gold = matches of the 15 saved that must reach it]. Easy: value 0
+                           and 1/1/1, so one saved match earns a badge outright (a win for the win badges, any match
+                           for the score ones). Unlocking favorites (the suit's 4th enhancement stage) is unchanged.
       quitPenalty          system_param BR_ENABLE (Battle Retire): off = 0. Every penalty getter of the client's retire
                            state (game state +0x5e38) checks it first (exe 0x140a00410): points read 0, the level reads
                            1 (GOOD), no points are added before a battle (0x1409570f0), no sortie ban (0x140958080), no
@@ -522,6 +535,13 @@ def apply_progression(cpk, pr, get_file, cpk_replace):
                 if r[fi] and (r[fi] | 6) != r[fi]:
                     b = set_cells(b, table, i, {fi: r[fi] | 6})
             cpk = cpk_replace(cpk, fname, b)
+    if pr["badgesEasy"]:
+        bb = get_file(cpk, "buddy_badge_param.bin")
+        for t in BADGE_TABLES:
+            for i, r in enumerate(table_rows(bb, t)):
+                if list(r[:4]) != [0, 1, 1, 1]:
+                    bb = set_cells(bb, t, i, {0: 0, 1: 1, 2: 1, 3: 1})
+        cpk = cpk_replace(cpk, "buddy_badge_param.bin", bb)
     sp = get_file(cpk, "system_param.bin")
     want = 1 if pr["quitPenalty"] else 0
     if table_rows(sp, "BR_ENABLE")[0][0] != want:
@@ -545,6 +565,66 @@ def unsell_special_levels(cpk, get_file, cpk_replace):
                  if r[1] >= 50 and any(r[c] for c in cols)}
         if edits:
             cpk = cpk_replace(cpk, name, set_numbers(b, "LEVEL", edits))
+    return cpk
+
+
+GLOBAL_HIDDEN_SLOTS = ("29", "30", "31")  # unit_param LEVEL skill columns = slots 30-32 (hidden, always on)
+GLOBAL_ENH_SLOTS = ("22", "23")           # slots 23-24 = Hangar Enhancement stages 7-8
+
+
+def global_skill_ids(sk, entries):
+    """globalSkills entries (skill code or '#<skill_param row>') -> skill_param row numbers; unknown ones dropped."""
+    codes = {r[0]: i for i, r in enumerate(table_rows(sk, "UNIQUE")) if isinstance(r[0], str) and r[0] not in ("-", "")}
+    out = []
+    for e in entries:
+        e = str(e).strip()
+        if e.startswith("#") and e[1:].isdigit():
+            out.append(int(e[1:]))
+        elif e in codes:
+            out.append(codes[e])
+    return [i for i in out if i > 0]
+
+
+def apply_global_skills(cpk, gs, get_file, cpk_replace):
+    """globalSkills {"skills": [skill code | "#row", ...], "enhancement78": bool}: skills every suit carries, on every
+    unit_param LEVEL row (every suit, every level, new suits included).
+    enhancement78 on: Hangar Enhancement stages 7 and 8 (slots 23-24) are emptied on every suit and cost 0 points;
+    the first two skills go there. Stages 7-8 are never reached in the stock game (最大強化P = the stage-6 cost), so
+    their stock skills were dormant. The game checks each enhancement slot on its own (exe 0x140a0a1d0: slot 16+k
+    active when it holds a skill and reqEnhancePointSkill<16+k> <= the suit's points; Forced Deploy on 5-star suits is
+    stage 1 at 0 points), so cost 0 = always on and stages 1-6 are untouched.
+    The rest (up to 3) go to the hidden slots 30-32 (always on, not shown): the first free one per row; a row whose
+    hidden slots are all taken (only situation-only levels 80+ use them) keeps its own skills and skips the rest."""
+    up = get_file(cpk, "unit_param.bin")
+    ids = global_skill_ids(get_file(cpk, "skill_param.bin"), gs.get("skills") or [])
+    enh = bool(gs.get("enhancement78"))
+    if not ids and not enh:
+        return cpk
+    h = table_header(up, "LEVEL")
+    pts = [i for i, c in enumerate(h) if c == "必要強化P"]  # 8 stage costs
+    ecols = [h.index(c) for c in GLOBAL_ENH_SLOTS]
+    hcols = [h.index(c) for c in GLOBAL_HIDDEN_SLOTS]
+    allcols = [h.index(c) for c in h[:h.index("近距離")] if c.isdigit()]
+    in_enh, hidden = (ids[:2], ids[2:5]) if enh else ([], ids[:3])
+    edits = {}
+    for n, r in enumerate(table_rows(up, "LEVEL")):
+        e = {}
+        if enh:
+            for k, c in enumerate(ecols):
+                e[c] = in_enh[k] if k < len(in_enh) else 0
+            e[pts[6]] = 0
+            e[pts[7]] = 0
+        have = {r[c] for c in allcols} | set(in_enh)
+        free = [c for c in hcols if not r[c]]
+        for i in hidden:
+            if i in have or not free:
+                continue
+            e[free.pop(0)] = i
+        e = {c: v for c, v in e.items() if r[c] != v}
+        if e:
+            edits[n] = e
+    if edits:
+        cpk = cpk_replace(cpk, "unit_param.bin", set_numbers(up, "LEVEL", edits))
     return cpk
 
 
@@ -758,7 +838,8 @@ def own_hit_rows(wp, at, direction, cells_for, where, edit):
     edited, and the INFIGHT block pointed at the first copy. The originals are shared by many suits' swings.
     SLASH: 当たり半径 hit radius, 半径 arc radius, 高さ height, 前後/左右オフセット, 傾き tilt, 開始角度/区間角度
     start / sweep angle. STRIKE: 当たり半径, 射程 reach, 当たりの最大長さ, X / Y / Z start (Y = height), ヨー, ピッチ.
-    A value may be [operator, number]: ["min", 7] caps it, ["max", 5] raises it to at least that, ["add", 2]."""
+    A value may be [operator, number]: ["min", 7] caps it, ["max", 5] raises it to at least that, ["add", 2]; or a
+    list of those, applied in order: [["min", 7], ["add", 3]] caps at 7, then lifts by 3."""
     if direction not in HIT_DIRECTIONS:
         raise ValueError(f"{where}: the direction is one of {', '.join(HIT_DIRECTIONS)}")
     d = HIT_DIRECTIONS.index(direction)
@@ -785,10 +866,11 @@ def own_hit_rows(wp, at, direction, cells_for, where, edit):
         vals = dict(enumerate(rows[src]))
         vals[ncol] = base + i + 1 if i + 1 < len(chain) else 0
         vals.update(plain)
-        for k, (c, (op, n)) in opcols.items():
-            if op not in ("min", "max", "add"):
-                raise ValueError(f"{where} {k}: the operator is min, max or add")
-            vals[c] = min(vals[c], n) if op == "min" else max(vals[c], n) if op == "max" else vals[c] + n
+        for k, (c, v) in opcols.items():
+            for op, n in (v if v and isinstance(v[0], list) else [v]):
+                if op not in ("min", "max", "add"):
+                    raise ValueError(f"{where} {k}: the operator is min, max or add")
+                vals[c] = min(vals[c], n) if op == "min" else max(vals[c], n) if op == "max" else vals[c] + n
         wp = set_numbers(wp, table, {base + i: vals})
     return set_numbers(wp, "INFIGHT", {at: {rcol: base}})
 
@@ -993,7 +1075,7 @@ def apply_new_units(cpk, new, get_file, cpk_replace):
     up = get_file(cpk, "unit_param.bin")
     codes = [r[0] for r in table_rows(up, "UNIQUE")]
     files = {f: get_file(cpk, f) for f in ("unit_view_param.bin", "unit_paint_param.bin", "weapon_equip_param.bin",
-                                           "weapon_param.bin", "weapon_view_param.bin")}
+                                           "weapon_param.bin", "weapon_view_param.bin", "unit_emissive.bin")}
 
     def copy_rows(fname, table, match, change):
         """Append a copy of every row where match(row) holds, with change(row index) -> {col: value} applied."""
@@ -1028,6 +1110,23 @@ def apply_new_units(cpk, new, get_file, cpk_replace):
         copy_rows("unit_paint_param.bin", "UNIQUE", lambda r: r[0] == hs, lambda i: {0: hn})
         for t in ("UNIQUE", "MAIN", "INFIGHT"):
             copy_rows("weapon_equip_param.bin", t, lambda r: r[0] == si, lambda i: {0: ni})
+        # unit_emissive UNIQUE: the light parts' glow colours, per MODEL code and emi_* material (without a row the
+        # lights draw black). The donor model's rows, once per model (forms share it); "emissive":
+        # {material: {column: value}} overrides (r0 g0 b0 = the lit colour).
+        model = (u.get("look") or {}).get("ユニットモデル", code)
+        eb = files["unit_emissive.bin"]
+        erows = table_rows(eb, "UNIQUE")
+        if not any(r[0] == model for r in erows):
+            donor_model = u.get("emissive_from", src)
+            srcrows = [i for i, r in enumerate(erows) if r[0] == donor_model]
+            eh = table_header(eb, "UNIQUE")
+            for k, i in enumerate(srcrows):
+                eb = set_rows(eb, "UNIQUE", len(erows) + k + 1, template_row=i)
+                cells = {0: model}
+                for col, val in (u.get("emissive") or {}).get(erows[i][2], {}).items():
+                    cells[table_col(eh, col, len(erows[i]), f"newUnits {code} emissive")] = val
+                eb = set_cells(eb, "UNIQUE", len(erows) + k, cells)
+            files["unit_emissive.bin"] = eb
         copy_rows("weapon_param.bin", "INFIGHT", lambda r: r[1] == si, lambda i: {1: ni})
         for other in u.get("infight_from", []):
             if other not in codes:
@@ -1096,6 +1195,35 @@ def table_col(h, name, ncols, where):
     if not h or h.count(name) != 1:
         raise ValueError(f"tableEdits {where}: no single column named {name!r} (use #index)")
     return h.index(name)
+
+
+def apply_anim_rows(cpk, rows_in, get_file, cpk_replace):
+    """animRows [{from: clip name, to: clip name, cells: {column: value}}]: unit_param ANIM (one table for every
+    suit, keyed by FNV-1 of the clip name: blend frames, leg IK, aimMotion = the aim pack clip it aims with) gets a
+    copy of the row of `from` under `to`. A clip without a row has no aim set (a new form's hover clips: the gun
+    took the hover lean). An existing `to` row is overwritten in place."""
+    up = get_file(cpk, "unit_param.bin")
+    h = table_header(up, "ANIM")
+    for e in rows_in:
+        rows = table_rows(up, "ANIM")
+        keys = [r[0] & 0xffffffff for r in rows]
+        src = fnv1(e["from"])
+        if src not in keys:
+            raise ValueError(f"animRows: no ANIM row for {e['from']!r}")
+        si = keys.index(src)
+        dst = fnv1(e["to"])
+        if dst in keys:
+            di = keys.index(dst)
+        else:
+            di = len(rows)
+            up = set_rows(up, "ANIM", di + 1, template_row=si)
+        cells = {0: dst}
+        for col, val in (e.get("cells") or {}).items():
+            cells[table_col(h, col, len(rows[si]), f"animRows {e['to']}")] = val
+        if di != len(rows):  # overwrite: copy the source row's cells first
+            cells = {**{k: v for k, v in enumerate(rows[si])}, **cells}
+        up = set_cells(up, "ANIM", di, cells)
+    return cpk_replace(cpk, "unit_param.bin", up)
 
 
 def apply_table_edits(cpk, edits, get_file, cpk_replace):

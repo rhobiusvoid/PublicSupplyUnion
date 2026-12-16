@@ -137,6 +137,19 @@ class Skel:
 
 
 # ---------------------------------------------------------------- clips
+POSED = ("jointroot", "leftlegvector", "rightlegvector")
+"""Bones whose STATIC clip translation is part of the pose, not a length: JointRoot is the hip height (ms_001 idle
+10.46, kneeling a0_crch_fa1 / a0_rest_fa1 6.53, skeleton 11.7), the LegVectors the leg IK targets. A copy or a
+built model's new joints scale these with the bone (posed_ratio) instead of setting the skeleton's value: set, every
+kneel and pilot-out clip of the Scopedog held the standing hip height and floated (2026-12-13)."""
+
+
+def posed_ratio(new, old):
+    import math
+    n, o = math.sqrt(sum(v * v for v in new)), math.sqrt(sum(v * v for v in old))
+    return n / o if o > 1e-6 else 1.0
+
+
 def retarget(clip, src, dst, keep_lengths=True):
     """A clip made for skeleton src, rebuilt for skeleton dst."""
     assert clip[:7] == b"BFANIMH", "not a clip"
@@ -157,7 +170,11 @@ def retarget(clip, src, dst, keep_lengths=True):
         struct.pack_into("<H", rec, 4, dst.parent[j] & 0xFFFF)  # u16 parent (root: 0xffff), u16 0
         keys = struct.unpack_from("<16H", rec, 0x30)
         if keep_lengths and not any(keys[2 * s + 1] for s in (3, 4, 5)):
-            struct.pack_into("<3f", rec, 20, *dst.bind_t[j])
+            if dst.key[j][0] in POSED:  # the clip's own pose (hip height...), to the receiving skeleton's size
+                r = posed_ratio(dst.bind_t[j], src.bind_t[i])
+                struct.pack_into("<3f", rec, 20, *(v * r for v in struct.unpack_from("<3f", rec, 20)))
+            else:
+                struct.pack_into("<3f", rec, 20, *dst.bind_t[j])
         newmap.append((e & ~0x1FFF) | len(tracks))
         tracks.append(bytes(rec))
     hdr = bytearray(clip[:0x90])
@@ -246,6 +263,20 @@ def copy_clips(dst_bank, src_bank, prefixes, keep_lengths=True, replace=False, r
     return db, copied, skipped
 
 
+def drop_clips(bank_files, names):
+    """bank {name: bytes} without the clips named (bases with half, e.g. a1_chng_fa0_ln) -> (files, dropped).
+    For a seeded bank's leftovers the game would otherwise pick: the Zaku seed's ?1_ set is its SPACE set, and a
+    form's ?1_ clip with no ground twin (a1_chng_fa0_ln: a0 has no lower half) plays the space pose (12-15)."""
+    db = dict(bank_files)
+    hname = next(n for n in db if n.endswith("_has_anim.bin"))
+    lst = has_anim_read(db[hname])
+    gone = [n for n in names if n + "_anim.bin" in db]
+    for n in gone:
+        del db[n + "_anim.bin"]
+    db[hname] = has_anim_write([e for e in lst if e[0] not in gone])
+    return db, gone
+
+
 def transplant(src_unit, dst_unit, prefixes, idx=None, keep_lengths=True, base=None):
     """-> (bank name, new bank .fpk bytes, copied, skipped). base: the target bank's files to add to (default the
     game's own)."""
@@ -312,10 +343,12 @@ def bank_joints(bank, new_units):
     return {}
 
 
-def clip_set_lengths(clip, lengths):
+def clip_set_lengths(clip, lengths, ratios=None):
     """lengths {bone index: (x, y, z)}: those bones' static track translation (a track that animates translation
     keeps its keys). Clips never animate limb translations (ms_001: none of 2405 do) and their static values equal
-    the skeleton's, so this gives the clip the skeleton's new lengths."""
+    the skeleton's, so this gives the clip the skeleton's new lengths. ratios {bone index: factor}: POSED bones,
+    whose static value is the clip's own (hip height), scaled by the factor instead."""
+    ratios = ratios or {}
     if clip[:7] != b"BFANIMH":
         return clip
     b = bytearray(clip)
@@ -329,7 +362,10 @@ def clip_set_lengths(clip, lengths):
         o = to + 0x50 * t
         keys = struct.unpack_from("<16H", b, o + 0x30)
         if not any(keys[2 * s + 1] for s in (3, 4, 5)):
-            struct.pack_into("<3f", b, o + 20, *t3)
+            if i in ratios:
+                struct.pack_into("<3f", b, o + 20, *(v * ratios[i] for v in struct.unpack_from("<3f", b, o + 20)))
+            else:
+                struct.pack_into("<3f", b, o + 20, *t3)
     return bytes(b)
 
 
@@ -373,7 +409,10 @@ def set_joints(files, joints, skel_files=None):
         if i in lengths:
             old = struct.unpack_from("<3f", sb, 0x90 + 0x60 * i + 0x50)
             shifts[i] = tuple(lengths[i][k] - old[k] for k in range(3))
-    out = {n: (clip_rebase(clip_set_lengths(c, lengths), shifts) if is_clip(n) else c) for n, c in files.items()}
+    ratios = {i: posed_ratio(t, struct.unpack_from("<3f", sb, 0x90 + 0x60 * i + 0x50)) for i, t in lengths.items()
+              if sk.key[i][0] in POSED}
+    out = {n: (clip_rebase(clip_set_lengths(c, lengths, ratios), shifts) if is_clip(n) else c)
+           for n, c in files.items()}
     if skel_files is None:
         b = bytearray(sb)
         for i, t in lengths.items():
@@ -466,6 +505,7 @@ def model_joints(bank, new_units):
     """bank_joints split: ({bone: local translation}, size factor "_scale", bones held at rest "_still")"""
     j = dict(bank_joints(bank, new_units))
     j.pop("_melee", None)
+    j.pop("_fist_always", None)
     return j, float(j.pop("_scale", 1.0)), list(j.pop("_still", []))
 
 
@@ -474,8 +514,13 @@ MELEE_STANCE = ("x0_", "x1_")  # clips of the melee stance (weapon アニメカ�
 
 def melee_pose(bank, new_units):
     """joints.json "_melee" {bone: [rx, ry, rz] degrees}: rotations those bones hold in the melee stance's clips (a
-    built model's fist: its fingers otherwise keep the gun grip, _still)"""
+    built model's fist: its fingers otherwise keep the gun grip, _still). With "_fist_always": true they hold it in
+    every clip (the gun stances too: a closed fist round the grip, no trigger finger; the Scopedog, 2026-12-13)."""
     return dict(bank_joints(bank, new_units).get("_melee") or {})
+
+
+def fist_always(bank, new_units):
+    return bool(bank_joints(bank, new_units).get("_fist_always"))
 
 
 def clip_pose(clip, rots):
@@ -495,12 +540,14 @@ def clip_pose(clip, rots):
     return bytes(b)
 
 
-def melee_bank(files, pose, skel_files=None):
-    """every melee-stance clip of a bank (or aim pack: skel_files names the bones) with pose {bone: rotation}"""
+def melee_bank(files, pose, skel_files=None, every=False):
+    """every melee-stance clip of a bank (or aim pack: skel_files names the bones) with pose {bone: rotation};
+    every: all clips"""
     sb = skel_files or files
     sk = Skel(sb[next(n for n in sb if n.endswith("_skel.bin"))])
     rots = {sk.index[(n.lower(), 0)]: r for n, r in pose.items() if (n.lower(), 0) in sk.index}
-    return {n: clip_pose(c, rots) if is_clip(n) and n.startswith(MELEE_STANCE) else c for n, c in files.items()}
+    return {n: clip_pose(c, rots) if is_clip(n) and (every or n.startswith(MELEE_STANCE)) else c
+            for n, c in files.items()}
 
 
 def built_aim(aim_files, bank, new_units, bank_files, donor_files):
@@ -524,14 +571,20 @@ def built_aim(aim_files, bank, new_units, bank_files, donor_files):
             if i in lengths and j is not None:
                 old = struct.unpack_from("<3f", dsb, 0x90 + 0x60 * j + 0x50)
                 shifts[i] = tuple(lengths[i][k] - old[k] * f for k in range(3))
-        files = {n: clip_rebase(clip_set_lengths(c, lengths), shifts) if is_clip(n) else c for n, c in files.items()}
+        ratios = {}
+        for i, t in lengths.items():
+            j = dsk.index.get(sk.key[i])
+            if sk.key[i][0] in POSED and j is not None:  # the pack is scaled by f already
+                ratios[i] = posed_ratio(t, [v * f for v in struct.unpack_from("<3f", dsb, 0x90 + 0x60 * j + 0x50)])
+        files = {n: clip_rebase(clip_set_lengths(c, lengths, ratios), shifts) if is_clip(n) else c
+                 for n, c in files.items()}
     if still:
         sk = Skel(bank_files[next(n for n in bank_files if n.endswith("_skel.bin"))])
         idx = [sk.index[(n.lower(), 0)] for n in still if (n.lower(), 0) in sk.index]
         files = {n: clip_still(c, idx) if is_clip(n) else c for n, c in files.items()}
     pose = melee_pose(bank, new_units)
     if pose:
-        files = melee_bank(files, pose, bank_files)
+        files = melee_bank(files, pose, bank_files, every=fist_always(bank, new_units))
     return files
 
 
@@ -561,6 +614,8 @@ def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
         bank(b)
         report.append(f"new bank {b}: a copy of {seeds[b]}")
     for c in copies:
+        if "from" not in c:  # a drop-only entry
+            continue
         sbank, dbank = bank_of(c["from"], data, new_units), bank_of(c["to"], data, new_units)
         bank(dbank)
         sb = bank(sbank) if sbank in seeds else fpk_read(G.read(bank_path(sbank), idx=idx, overrides=False))
@@ -585,6 +640,11 @@ def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
                 files[dbank][n] = clip_rebase(files[dbank][n], shifts)
         report.append(f"{c['from']} -> {c['to']} ({dbank}): {len(copied)} clips" +
                       (f", {len(skipped)} kept (already there)" if skipped else ""))
+    for c in copies:  # {"to": unit, "drop": [clip names]}: after every copy
+        if c.get("drop"):
+            b = bank_of(c["to"], data, new_units)
+            files[b], gone = drop_clips(bank(b), c["drop"])
+            report.append(f"{b}: dropped {len(gone)} clips ({', '.join(gone)})")
     if imports:  # events.json motionImports [{unit, clips: {game clip base: source clip}, source}] (psu.motion.retarget)
         from psu.motion import retarget
         sources = {}
@@ -601,7 +661,7 @@ def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
             report.append(f"{b}: {', '.join(names)} held at rest in every clip (the built model's pose)")
         pose = melee_pose(b, new_units) if names else {}
         if pose:
-            files[b] = melee_bank(files[b], pose)
+            files[b] = melee_bank(files[b], pose, every=fist_always(b, new_units))
             report.append(f"{b}: melee stance clips: {', '.join(pose)} posed (the built model's fist)")
     return {b: fpk_write(f) for b, f in files.items()}, report
 

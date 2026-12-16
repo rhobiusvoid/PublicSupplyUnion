@@ -562,7 +562,7 @@ def build_clip(template, rots, length, trans=None):
     return bytes(out)
 
 
-def template_curve(clip, bone, length):
+def template_curve(clip, bone, length, trans=False):
     """A template clip's rotation of one bone, sampled per frame [(x, y, z) degrees] (None if the clip has no track
     for it). Keys: half (u16 frame, f16 value, f16 slope) or, when the record's flag bit 0x400 << slot (with 2 << slot)
     is set, float
@@ -574,8 +574,11 @@ def template_curve(clip, bone, length):
         return None
     o = to + 0x50 * (e & 0x1FFF)
     fl = struct.unpack_from("<I", clip, o)[0]
-    rest = struct.unpack_from("<3f", clip, o + 8)
-    slots = struct.unpack_from("<6H", clip, o + 0x30)
+    if trans and not e & 0x4000:
+        return None
+    sb = 3 if trans else 0  # trans: the translation curves (slots 3-5)
+    rest = struct.unpack_from("<6f", clip, o + 8)[sb:sb + 3]
+    slots = struct.unpack_from("<12H", clip, o + 0x30)[2 * sb:2 * sb + 6]
     axes = []
     for s in range(3):
         start, n = slots[2 * s], slots[2 * s + 1]
@@ -583,7 +586,7 @@ def template_curve(clip, bone, length):
             axes.append([rest[s]] * (length + 1))
             continue
         k = do + 16 * start
-        if fl & (0x400 << s):
+        if fl & (0x400 << (s + sb)):
             keys = [struct.unpack_from("<3f", clip, k + 12 * i) for i in range(n)]
         else:
             keys = [struct.unpack_from("<H2e", clip, k + 6 * i) for i in range(n)]
@@ -893,6 +896,193 @@ def mark_clips(new, sk, marks, trans_marks=None):
     return out
 
 
+def level_hips(new, sk, target, legs=("LeftUpLeg", "RightUpLeg")):
+    """motionImports clip option "level_hips": (x, y, z) degrees: Hips held at that rotation in every file of `new`
+    that carries it, the difference folded into the upper legs frame by frame (their world pose unchanged). For a
+    stance whose lean rides the hips (a hover glide): the aim pose rides the hips too, so the lean tilted the gun;
+    levelled, the legs keep the lean and the upper body aims from the stance's usual hips."""
+    hi = sk.names.index("Hips")
+    H1 = euler_zyx([math.radians(v) for v in target])
+    out = {}
+    for name, tb in new.items():
+        nb = struct.unpack_from("<I", tb, 0x40)[0]
+        L = max(0, int(round(struct.unpack_from("<f", tb, 0x54)[0])))
+        hc = template_curve(tb, hi, L) if hi < nb else None
+        if not hc:
+            out[name] = tb
+            continue
+        r = {hi: [tuple(float(v) for v in target)] * (L + 1)}
+        for leg in legs:
+            li = sk.names.index(leg)
+            lc = template_curve(tb, li, L) if li < nb else None
+            if not lc:
+                continue
+            seq = []
+            for f in range(L + 1):
+                H0 = euler_zyx([math.radians(v) for v in hc[f]])
+                U0 = euler_zyx([math.radians(v) for v in lc[f]])
+                seq.append(tuple(to_euler(mul(tr(H1), mul(H0, U0)))))
+            r[li] = seq
+        out[name] = build_clip(tb, r, L)
+    return out
+
+
+def rot_add(new, sk, adds):
+    """motionImports clip option "rot_add": {bone: (x, y, z) degrees} added to the bone's Euler keys in every frame
+    of every file of `new` that animates it (e.g. a recovery pose's root lean taken back toward the idle's)."""
+    out = {}
+    for name, tb in new.items():
+        nb = struct.unpack_from("<I", tb, 0x40)[0]
+        L = max(0, int(round(struct.unpack_from("<f", tb, 0x54)[0])))
+        r = {}
+        for bone, v in adds.items():
+            i = sk.names.index(bone)
+            c = template_curve(tb, i, L) if i < nb else None
+            if c:
+                r[i] = [tuple(a + float(d) for a, d in zip(k, v)) for k in c]
+        out[name] = build_clip(tb, r, L) if r else tb
+    return out
+
+
+HALF_TWIN = {"ln": ("ln", "ll"), "un": ("un", "ul"), "ll": ("ll", "ln"), "ul": ("ul", "un")}
+
+
+def knee_dip(sk, rots, trans, L, depth):
+    """r13: the hips dip by depth * sin(pi t) (JointRoot height) while both ankles stay where they were: two-bone IK
+    per leg (thigh + shin in the leg's own bend plane, the knee bending toward where it already points), each foot
+    keeping its world angle. -> (rots, trans) with Hips' children UpLeg / Leg / Foot and JointRoot's height replaced."""
+    import math
+    gi = {n: i for i, n in enumerate(sk.names)}
+    jr = gi["JointRoot"]
+    E = lambda v: euler_zyx([math.radians(x) for x in v])
+    legs = [(gi[s + "UpLeg"], gi[s + "Leg"], gi[s + "Foot"]) for s in ("Left", "Right")]
+    I3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    new = {b: [] for t in legs for b in t}
+    base_t = trans.get(jr) or [tuple(sk.bind_t[jr])] * (L + 1)
+    jt = []
+    for f in range(L + 1):
+        d = depth * math.sin(math.pi * f / max(1, L))
+        loc = {b: E(seq[f]) for b, seq in rots.items() if f < len(seq)}
+        W = fk(sk, sk.bind_t, loc)
+        for up, kn, ft in legs:
+            P, K, F = W[up][1], W[kn][1], W[ft][1]
+            P2 = [P[0], P[1] - d, P[2]]
+            K0 = [K[0], K[1] - d, K[2]]
+            L1, L2 = math.dist(P, K), math.dist(K, F)
+            dd = min(math.dist(P2, F), 0.999 * (L1 + L2))
+            u = _norm([F[i] - P2[i] for i in range(3)])
+            kp = [K0[i] - P2[i] for i in range(3)]
+            w = _norm([kp[i] - sum(a * b for a, b in zip(kp, u)) * u[i] for i in range(3)])
+            a = math.acos(max(-1.0, min(1.0, (L1 ** 2 + dd ** 2 - L2 ** 2) / (2 * L1 * dd))))
+            K2 = [P2[i] + L1 * (math.cos(a) * u[i] + math.sin(a) * w[i]) for i in range(3)]
+            T2 = [P2[i] + dd * u[i] for i in range(3)]
+            dup = _rot_between([K[i] - P[i] for i in range(3)], [K2[i] - P2[i] for i in range(3)])
+            Rup = mul(dup, W[up][0])
+            shin = [sum(dup[r][c] * (F[c] - K[c]) for c in range(3)) for r in range(3)]
+            dkn = _rot_between(shin, [T2[i] - K2[i] for i in range(3)])
+            Rkn = mul(dkn, mul(dup, W[kn][0]))
+            parent = W[sk.parent[up]][0] if sk.parent[up] >= 0 else I3
+            for b, R in ((up, mul(tr(parent), Rup)), (kn, mul(tr(Rup), Rkn)), (ft, mul(tr(Rkn), W[ft][0]))):
+                v = to_euler(R)
+                if new[b]:
+                    v = [c + 360.0 * round((q - c) / 360.0) for c, q in zip(v, new[b][-1])]
+                new[b].append(tuple(v))
+        bt = base_t[min(f, len(base_t) - 1)]
+        jt.append((bt[0], bt[1] - d, bt[2]))
+    rots = dict(rots)
+    rots.update(new)
+    trans = dict(trans)
+    trans[jr] = jt
+    return rots, trans
+
+
+def blend_clips(files, sk, base, spec):
+    """{"blend": [clip A, clip B], "ease": true, "dip": y} -> every template file of `base` rebuilt as a pose blend:
+    each bone A's frame 0 -> B's frame 0 over the template's own length (eased), hip height (JointRoot y) dipping by
+    `dip` half way. {"blend": [A, A]} holds A. For a transform (12-15: the PS2 dip started and ended on the standing
+    pose, so entering GW snapped into the hover pose at the end): into the form = blend [normal idle, form idle],
+    the form's hold clips = blend [form idle, form idle], back = blend [form idle, normal idle]."""
+    import math
+    a_base, b_base = spec["blend"]
+    out = {}
+    jr = sk.names.index("JointRoot") if "JointRoot" in sk.names else -1
+    for name, tb in files.items():
+        if not (name.startswith(base + "_") and name.endswith("_anim.bin") and tb[:7] == b"BFANIMH"):
+            continue
+        half = name[len(base) + 1:len(base) + 3]
+
+        def pick(cb):
+            for h in HALF_TWIN.get(half, (half,)):
+                n2 = f"{cb}_{h}_anim.bin"
+                if n2 in files:
+                    return files[n2]
+            raise ValueError(f"blend: no {cb}_{half} (or twin) in the bank")
+        fa, fb = pick(a_base), pick(b_base)
+        L = int(round(struct.unpack_from("<f", tb, 0x54)[0]))
+        nb = struct.unpack_from("<I", tb, 0x40)[0]
+        rots, trans = {}, {}
+        upper = half[:1] == "u"
+
+        def weight(t):
+            """eased 0 -> 1; r13: the upper body starts `upper_lag` of the clip late and settles past its target
+            by a little (easeOutBack `upper_back`), so the torso follows the legs instead of moving in lockstep"""
+            if upper and spec.get("upper_lag"):
+                t = min(1.0, max(0.0, (t - spec["upper_lag"]) / (1.0 - spec["upper_lag"])))
+            if upper and spec.get("upper_back"):
+                c = float(spec["upper_back"])
+                x = t - 1.0
+                return 1.0 + (c + 1.0) * x ** 3 + c * x ** 2
+            return 0.5 - 0.5 * math.cos(math.pi * t) if spec.get("ease", True) else t
+        for i in range(min(nb, sk.n)):
+            for is_t, dst in ((False, rots), (True, trans)):
+                ca, cbv = template_curve(fa, i, 1, is_t), template_curve(fb, i, 1, is_t)
+                if ca is None and cbv is None:
+                    continue
+                va, vb = (ca or cbv)[0], (cbv or ca)[0]
+                d = [vb[x] - va[x] for x in range(3)]
+                if not is_t:
+                    d = [(x + 180.0) % 360.0 - 180.0 for x in d]
+                seq = []
+                for f in range(L + 1):
+                    k = weight(f / max(1, L))
+                    v = [va[x] + d[x] * k for x in range(3)]
+                    if is_t and i == jr and spec.get("dip"):
+                        v[1] -= spec["dip"] * math.sin(math.pi * f / max(1, L))
+                    seq.append(tuple(v))
+                dst[i] = seq
+        # r13: translation channels the template carries but neither idle has (the old transform clips' SubRoot /
+        # JointRoot / LegVector / shield moves: the body sat 1-2 units low and slid sideways, the IK targets lifted
+        # the feet) -> held at the rest, the way the idles leave them
+        for i in range(min(nb, sk.n)):
+            if i not in trans and template_curve(tb, i, 1, True) is not None:
+                trans[i] = [tuple(sk.bind_t[i])] * (L + 1)
+        if spec.get("lean") and upper and "Spine" in sk.names:  # forward lean riding the dip, the torso a beat late
+            si = sk.names.index("Spine")
+            if si in rots:
+                lag = spec.get("upper_lag", 0.0)
+                rots[si] = [(v[0] + spec["lean"] * math.sin(math.pi * min(1.0, max(0.0, (f / max(1, L) - lag) / (1 - lag)))),
+                             v[1], v[2]) for f, v in enumerate(rots[si])]
+        if spec.get("knee_dip") and not upper and jr >= 0:
+            rots, trans = knee_dip(sk, rots, trans, L, spec["knee_dip"])
+        if spec.get("plant") and jr in trans and not upper and not spec.get("knee_dip"):
+            # r13: the lower foot kept on the line between its heights in A and B (both idles stand on the ground):
+            # per frame FK of the blended legs, JointRoot's height takes up the difference (the plain blend let the
+            # ankles dip below the floor going into the crouch and lift coming out of it)
+            feet = [sk.names.index(n) for n in ("LeftFoot", "RightFoot") if n in sk.names]
+            E = lambda v: euler_zyx([math.radians(x) for x in v])
+            gs = []
+            for f in range(L + 1):
+                W = fk(sk, sk.bind_t, {b: E(seq[f]) for b, seq in rots.items()})
+                gs.append(min(W[ft][1][1] for ft in feet))
+            ty = [v[1] for v in trans[jr]]
+            y0, y1 = ty[0] + gs[0], ty[-1] + gs[-1]
+            trans[jr] = [(v[0], y0 + (y1 - y0) * (f / max(1, L)) - gs[f], v[2]) for f, v in enumerate(trans[jr])]
+        out[name] = build_clip(tb, rots, L, trans)
+    if not out:
+        raise ValueError(f"no clip {base}_* in the template bank")
+    return out
+
+
 def apply(files, clips, src, report=None, joints=None):
     """A bank's files with clips {game clip base: PS2 clip} converted in (events.json motionImports): each base's
     template files (the bank's own clips of that name, e.g. _ul and _ll) are rebuilt, and the bank's has_anim
@@ -906,7 +1096,9 @@ def apply(files, clips, src, report=None, joints=None):
     for base, clip in clips.items():
         marks = clip.get("mark", {}) if isinstance(clip, dict) else {}
         tmarks = clip.get("mark_trans", {}) if isinstance(clip, dict) else {}
-        if isinstance(clip, dict) and "from" not in clip:  # mark / bake only: the bank's own clip
+        if isinstance(clip, dict) and clip.get("blend"):
+            new = blend_clips(orig, sk, base, clip)
+        elif isinstance(clip, dict) and "from" not in clip:  # mark / bake only: the bank's own clip
             new = {n: tb for n, tb in files.items() if n.startswith(base + "_") and n.endswith("_anim.bin")}
             if not new:
                 raise ValueError(f"no clip {base}_* in the template bank")
@@ -918,6 +1110,10 @@ def apply(files, clips, src, report=None, joints=None):
                 new = bake_clips(new, sk, clip["bake"])
         if marks or tmarks:
             new = mark_clips(new, sk, marks, tmarks)
+        if isinstance(clip, dict) and clip.get("level_hips") is not None:
+            new = level_hips(new, sk, clip["level_hips"])
+        if isinstance(clip, dict) and clip.get("rot_add"):
+            new = rot_add(new, sk, clip["rot_add"])
         if isinstance(clip, dict) and clip.get("waist_scale", 1.0) != 1.0:
             # the other weapon stances' upper-body clips (c0 bazooka, ...) ride on the same lower body: re-aim them too
             for n2, tb in list(files.items()):
@@ -929,6 +1125,12 @@ def apply(files, clips, src, report=None, joints=None):
                         new[n2] = keep_arms_aim(orig[n2], sk, full, sc, L2)
         files.update(new)
         rots_bones = {sk.names.index(n) for n in src.bone_map if n in sk.names} | {sk.names.index(n) for n in marks}
+        if isinstance(clip, dict) and clip.get("level_hips") is not None:
+            rots_bones |= {sk.names.index(n) for n in ("Hips", "LeftUpLeg", "RightUpLeg")}
+        if isinstance(clip, dict) and clip.get("rot_add"):
+            rots_bones |= {sk.names.index(n) for n in clip["rot_add"]}
+        if isinstance(clip, dict) and clip.get("blend"):  # every bone the idles key
+            rots_bones |= set(range(sk.n))
         if isinstance(clip, dict) and clip.get("bake"):
             bp = clip["bake"] if os.path.isabs(clip["bake"]) else os.path.join(BAKES, clip["bake"])
             rots_bones |= {sk.names.index(n) for n in json.load(open(bp, encoding="utf-8"))["rots"]}

@@ -467,7 +467,7 @@ class CampaignsTab:
             date_input("##hg_end", h, "end")
             imgui.end_table()
 
-        imgui.separator_text("Progression (paint unlock, hangar time, Expansion Facility engineers, quit penalty)")
+        imgui.separator_text("Progression (paint unlock, hangar time, Expansion Facility engineers, badges, quit penalty)")
         pr = {**E.PROGRESSION_STOCK, **ev.get("progression", {})}
         changed = False
         if U.form("pr"):
@@ -505,6 +505,12 @@ class CampaignsTab:
                 pr["clothesEverywhere"], changed = v, True
             imgui.same_line()
             imgui.text_disabled("T-shirts, event hats etc. wearable in ground and space battles (balaclava in space)")
+            U.row("Badges in one match")
+            ch, v = imgui.checkbox("##pr_badges", bool(pr["badgesEasy"]))
+            if ch:
+                pr["badgesEasy"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("Badge Challenge: one saved match earns a badge (a win for Wins badges, any match for score ones)")
             U.row("Quit penalty")
             ch, v = imgui.checkbox("##pr_quit", bool(pr["quitPenalty"]))
             if ch:
@@ -515,6 +521,45 @@ class CampaignsTab:
         if changed:
             ev["progression"] = pr
         U.note("Paint unlock = force_class_unlock_param; the 0-255 paint sliders come from the launcher's stub DLL.")
+
+        imgui.separator_text("Global skills (every suit, every level, new suits too)")
+        gs = dict(ev.get("globalSkills") or {})
+        skills = list(gs.get("skills") or [])
+        enh = bool(gs.get("enhancement78"))
+        gchanged = False
+        N = self.app.N
+        ch, v = imgui.checkbox("Use Hangar Enhancement stages 7 and 8##gs_enh", enh)
+        if ch:
+            enh, gchanged = v, True
+        imgui.same_line()
+        imgui.text_disabled("empties stages 7-8 on every suit (never reachable in the stock game) and makes them free")
+        cap = 5 if enh else 3
+        for k, code in enumerate(skills):
+            where = ("Enhancement stage " + str(7 + k)) if enh and k < 2 else                     (f"hidden slot {30 + (k - 2 if enh else k)}" if k < cap else "over the limit: not used")
+            imgui.bullet_text(f"{N.skill(code) if not str(code).startswith('#') else N.skill_by_id(int(code[1:]))}")
+            imgui.same_line()
+            imgui.text_disabled(where)
+            imgui.same_line()
+            if imgui.small_button(f"remove##gs{k}"):
+                skills.pop(k)
+                gchanged = True
+                break
+        if len(skills) < cap:
+            ch, v = U.pick("##gs_add", "add a skill ...", lambda: [(N.skill(c), c) for c in N.skills], 380)
+            if ch and v and v not in skills:
+                skills.append(v)
+                gchanged = True
+        if gchanged:
+            gs = {"skills": skills, "enhancement78": enh}
+            if skills or enh:
+                ev["globalSkills"] = gs
+            else:
+                ev.pop("globalSkills", None)
+        U.note("Stages 7-8: the game turns each enhancement slot on by itself when its cost is within the suit's points "
+               "(Forced Deploy on 5-star suits is stage 1 at 0 points), so these are on from the start and show in the "
+               "enhancement list (untested how the screen shows them). Hidden slots 30-32: always on, never shown. A skill "
+               "of the same family as one the suit already has may replace it or be replaced (higher level wins): pick "
+               "skills suits don't carry, or tune a copy in Skill Tuning. Every carrier of a skill shares its tuning.")
 
         imgui.separator_text("HARO Facilities menu (lobby only; gray in queues, rooms and inside facilities)")
         from . import uiscript

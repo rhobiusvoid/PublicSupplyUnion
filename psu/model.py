@@ -98,6 +98,43 @@ class Submesh:
         return bool(self.format & 0x0C00) and self.weights_at is not None
 
 
+def unorm8(v):
+    """-1..1 -> the game's byte (v * 127 + 128)"""
+    return np.clip(np.round(np.asarray(v) * 127.0 + 128.0), 0, 255).astype(np.uint8)
+
+
+def bitangents(P, N, UV, T):
+    """per-vertex unit bitangent (direction of +v in UV space, rows down), orthogonal to the normal; vertices on
+    no triangle or with degenerate UVs get any perpendicular"""
+    bt = np.zeros_like(P, dtype=np.float64)
+    if len(T):
+        p0, p1, p2 = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        u0, u1, u2 = UV[T[:, 0]], UV[T[:, 1]], UV[T[:, 2]]
+        e1, e2, d1, d2 = p1 - p0, p2 - p0, u1 - u0, u2 - u0
+        r = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
+        r = np.where(np.abs(r) < 1e-12, np.inf, r)
+        b = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) / r[:, None]
+        for k in range(3):
+            np.add.at(bt, T[:, k], b)
+    bt -= N * (bt * N).sum(1, keepdims=True)
+    ln = np.linalg.norm(bt, axis=1)
+    bad = ln < 1e-9
+    if bad.any():  # any perpendicular
+        a = np.where(np.abs(N[bad, 0:1]) < 0.9, [[1.0, 0, 0]], [[0, 1.0, 0]])
+        bt[bad] = np.cross(N[bad], a)
+        ln[bad] = np.linalg.norm(bt[bad], axis=1)
+    return bt / np.maximum(ln, 1e-12)[:, None]
+
+
+def frame_tail(P, N, UV, T):
+    """the vertex's 4-byte tangent-frame tail: [normal z, -bitangent x, -bitangent y, -bitangent z] as unorm8
+    (decoded 2026-12-15 on zk2_00: byte 0 = n.z within 0.03; bytes 1-3 = the bitangent negated, 3.5 deg median;
+    the normal's x and y are the halves after the UV). Before that only byte 0's top bit (the z sign) was written
+    and the rest copied from a template vertex: built suits had wrong normal z and garbage tangents."""
+    B = bitangents(np.asarray(P, float), np.asarray(N, float), np.asarray(UV, float), np.asarray(T, np.int64))
+    return np.c_[unorm8(N[:, 2]), unorm8(-B)]
+
+
 class Model:
     def __init__(self, mdl, vtx):
         if mdl[:6] != b"BFMDLH":
@@ -173,8 +210,8 @@ class Model:
     def replace_geometry(self, s, positions, normals, uvs, triangles, bones=None, weights=None):
         """Give submesh s new geometry (model space, game axes), in the submesh's own vertex format.
         bones: N x 4 node numbers (-1 = none), weights: N x 4 (0..1) for skinned formats; a rigid submesh rides
-        its bone whole. Unknown vertex bytes (the normal tail's low bits, likely tangents) are copied from the
-        closest original vertex. Counts, bounds and offsets are recomputed (relayout). -> [warnings]"""
+        its bone whole. Every byte of the common formats is written (position, bones, weights, UV, normal, tangent
+        frame: frame_tail); bytes of other formats are copied from the closest original vertex. Counts, bounds and offsets are recomputed (relayout). -> [warnings]"""
         sm = self.submeshes[s]
         P = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
         N = np.asarray(normals, dtype=np.float64).reshape(-1, 3)
@@ -192,8 +229,15 @@ class Model:
         old = old.reshape(sm.vert_count, st)
         geo = self.geometry(sm)
         # template vertex for each new one: the same index when the vertex is unchanged, else the closest
+        covered = set(range(12)) | set(range(sm.uv_at, sm.uv_at + 8)) | set(range(sm.tail_at, sm.tail_at + 4))
+        if sm.skinned:
+            covered |= set(range(sm.weights_at, sm.weights_at + 4))
+            if sm.indices_at is not None:
+                covered |= set(range(sm.indices_at, sm.indices_at + 4))
         if n == sm.vert_count and np.array_equal(P.astype(np.float32), geo["positions"].astype(np.float32)):
             tpl = np.arange(n)
+        elif sm.vert_count and covered >= set(range(st)):  # every byte is written below: no template needed
+            tpl = np.zeros(n, dtype=np.int64)
         elif sm.vert_count:
             ref = np.c_[geo["positions"], geo["uvs"] * 4.0]
             q = np.c_[P, UV * 4.0]
@@ -209,7 +253,7 @@ class Model:
         ln = np.linalg.norm(N, axis=1, keepdims=True)
         Nn = np.where(np.abs(ln - 1) > 0.01, N / np.maximum(ln, 1e-12), N)  # the game's own are a hair off unit
         raw[:, sm.uv_at + 4:sm.uv_at + 8] = Nn[:, :2].astype("<f2").view(np.uint8).reshape(n, 4)
-        raw[:, sm.tail_at] = (raw[:, sm.tail_at] & 0x7F) | np.where(np.signbit(Nn[:, 2]), 0, 0x80).astype(np.uint8)
+        raw[:, sm.tail_at:sm.tail_at + 4] = frame_tail(P, Nn, UV, T)
         if sm.skinned:
             mesh = self.meshes[sm.mesh]
             pal = list(mesh.palette)
