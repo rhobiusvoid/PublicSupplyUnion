@@ -393,7 +393,82 @@ class WeaponTuningTab:
             if imgui.begin_tab_item("Copy from another weapon")[0]:
                 self.draw_transplant(c)
                 imgui.end_tab_item()
+            if self.is_passive_shield(c) and imgui.begin_tab_item("Shield bash")[0]:
+                self.draw_shield_bash(c)
+                imgui.end_tab_item()
             imgui.end_tab_bar()
+
+    # ---- shield bash (2026-12-17): a passive shield -> a new handheld bash weapon beside it (make_shield_bash)
+    def is_passive_shield(self, c):
+        r = self.urows[self.index[c]]
+        return bool(r[self.ix["シールドか"]]) and r[self.ix["弾タイプ"]] != 11
+
+    def bash_styles(self):
+        """[(label, (donor weapon, donor suit, own row))]: every bash shield of a named suit, grouped by its melee
+        number (the swing's feel); the motions are that suit's own."""
+        if not hasattr(self, "_bash_styles"):
+            from . import events_build as E
+            N, ix = self.app.N, self.ix
+            sk = [ix[f"スキル{i}"] for i in range(4)]
+            bash = {1516, 1535}  # skill_param bash_00, bash_01
+            out = []
+            for c, r in zip(self.codes, self.urows):
+                if not isinstance(c, str) or r[ix["弾タイプ"]] != 11 or not r[ix["シールドか"]]:
+                    continue
+                if not any(r[k] in bash for k in sk):
+                    continue
+                pid = r[ix["個別パラメータID"]]
+                for suit in sorted(S.code_of(x) for x in self.carriers.get(c, ())):  # carriers holds labels
+                    sname = N.unit(suit).split(" [")[0]
+                    wname = N.weapon(c).split(" [")[0]
+                    if sname.startswith("(") or wname.startswith("("):
+                        continue
+                    own = any(s == N.row_of(suit) for _, s in self.infight.get(pid, []))
+                    fam = E.SHIELD_BASH_FAMILIES.get(pid, f"melee {pid}")
+                    out.append((f"{fam}: {sname} ({wname})", (c, suit, own)))
+            self._bash_styles = sorted(out, key=lambda x: x[0].lower())
+        return self._bash_styles
+
+    def draw_shield_bash(self, c):
+        N = self.app.N
+        U.note("Makes a NEW weapon: a handheld shield bash that looks like this shield, put right after it in the "
+               "suit's loadout. The shield itself stays as it is. Pick the style: the bash shield it copies (its "
+               "swing speed and reach, bash power, durability and hidden shield skills) and that suit's bash motions "
+               "and sounds. The motions go into the suit's motion set, which other suits may share; only a suit "
+               "holding a bash shield plays them. Tune the new weapon afterwards like any other.")
+        suits = sorted((S.code_of(x) for x in self.carriers.get(c, ())), key=lambda s: N.unit(s).lower())
+        if not suits:  # shields outside the loadout lists (the Zaku II's): any suit, the right one is up to you
+            U.note("No suit lists this shield in its loadout (some suits wear theirs outside it): pick its suit.")
+            suits = sorted((S.code_of(lab) for lab in N.units()), key=lambda s: N.unit(s).lower())
+        if getattr(self, "sb_suit", None) not in suits:
+            self.sb_suit = suits[0]
+        ch, v = U.pick("##sbsuit", N.unit(self.sb_suit), [(N.unit(s), s) for s in suits], 360)
+        if ch:
+            self.sb_suit = v
+        imgui.same_line()
+        imgui.text("the suit")
+        styles = self.bash_styles()
+        cur = getattr(self, "sb_style", None)
+        lab = next((l for l, x in styles if x == cur), "(pick a style)")
+        ch, v = U.pick("##sbstyle", lab, styles, 360)
+        if ch:
+            self.sb_style = v
+        imgui.same_line()
+        imgui.text("the style")
+        U.hover("Heavygun family: a quick forward shove. Crossbone X: a backhand swing with a long recovery. Each suit "
+                "in a family moves a little differently: they share the swing's timing, not the motion.")
+        if U.button("Make the shield bash", cur is not None):
+            from . import events_build as E, newweapons as NW
+            donor, dsuit, own = cur
+            taken = set(self.index) | set(N.all_weapons)
+            code = NW.suggest_code(c, self.sb_suit, taken)
+            game_all = [list(e) for e in N.equip_raw.get(N.row_of(self.sb_suit), {}).get("all", [])]
+            E.make_shield_bash(self.app.ev, c, self.sb_suit, donor, dsuit, code,
+                               N.weapon(c).split(" [")[0] + " Bash", game_all, own)
+            self.app.register_new_weapons()
+            self.cur = code
+        U.note("Known issue (2026-12-17 test): the new weapon works and can be reached with weapon switch, but the "
+               "battle HUD does not list it yet.")
 
     # ---- fire rate (2026-12-16, community balance passes): 連射速度 = frames between shots, 60 frames = 1 s, so
     # RPM = 3600 / value (6 -> 600 RPM, the Zaku MG's 15 -> 240). 0 = one shot per press.

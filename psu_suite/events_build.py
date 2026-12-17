@@ -2107,3 +2107,65 @@ if __name__ == "__main__":
         print("wrote", sys.argv[3])
     else:
         print(__doc__)
+
+
+# ---- shield bash (2026-12-17): a passive shield gets a handheld bash copy, styled after an existing bash shield
+SHIELD_BASH_CLIPS = ["n0_atck", "n1_atck"]  # the bash chain (ground, space): the style, so it replaces
+SHIELD_BASH_MOVES = ["n0_dash", "n1_dash", "n0_jump"]  # the shield-up moves: only the ones the bank lacks
+SHIELD_BASH_FAMILIES = {304: "F91 family", 305: "F90", 308: "Heavygun family (quick shove)",
+                        309: "Crossbone Vanguard", 310: "Dahgi Iris", 314: "Vigna-Ghina",
+                        331: "Crossbone X (backhand)", 354: "Flint", 355: "Flint (limiter)", 358: "Destiny",
+                        359: "Zanscare", 360: "V Gundam"}
+
+
+def make_shield_bash(ev, shield, suit, donor, donor_suit, code, name, game_all, donor_row_own=True):
+    """Give `suit` a new handheld bash weapon `code` beside its passive shield `shield`: a copy of the bash shield
+    `donor` (its mechanics, bash skill, melee number) wearing the shield's own model, stow position and icons
+    (newWeapons; icons it lacks, such as the battle HUD one, come from the donor). Its swing = donor_suit's own melee
+    row (weaponRows melee {"from"}; donor_row_own False = the number's default row), its motions = donor_suit's bash
+    chain and shield moves (animCopies, with their sounds on the suit's model). It goes into the suit's loadout right
+    after the shield (Unit Changes equip "all"; game_all = the suit's list as the game has it). Every entry carries
+    "shieldBash": code, so deleting the weapon takes them away (drop_shield_bash). -> None (ev changed)"""
+    ev.setdefault("newWeapons", []).append(
+        {"code": code, "from": donor, "name": name, "short": "SHIELD BASH", "suits": [suit],
+         "model_from": shield, "icon_from": shield, "shieldBash": code})
+    if donor_row_own:
+        ev.setdefault("weaponRows", {})[code] = {"melee": {suit: {"from": donor_suit}}, "shieldBash": code}
+    note = f"shield bash {code}: {donor_suit}'s style"
+    ev.setdefault("animCopies", []).extend([
+        {"from": donor_suit, "to": suit, "clips": list(SHIELD_BASH_CLIPS), "replace": True, "fcmd": True,
+         "shieldBash": code, "_note": note},
+        {"from": donor_suit, "to": suit, "clips": list(SHIELD_BASH_MOVES), "replace": False,
+         "shieldBash": code, "_note": note}])
+    units = ev.setdefault("units", [])
+    u = (next((x for x in units if x["code"] == suit and "all" in x.get("equip", {})), None)
+         or next((x for x in units if x["code"] == suit), None))
+    if u is None:
+        u = {"code": suit, "level": 1}
+        units.append(u)
+    eq = u.setdefault("equip", {})
+    cur = [list(e) for e in eq.get("all", game_all)]
+    # right after the shield; a shield outside the list (the Zaku II's) -> above the actions: a weapon below them
+    # can be missing from the battle HUD
+    at = next((i + 1 for i, e in enumerate(cur) if e[0] == shield), None)
+    if at is None:
+        at = next((i for i, e in enumerate(cur) if str(e[0]).startswith("at_all_")), len(cur))
+    cur.insert(at, [code, 0, ""])
+    eq["all"] = cur
+
+
+def drop_shield_bash(ev, code):
+    """Take a deleted weapon off everything: its weaponRows / weaponTuning, the motion copies made for it
+    (make_shield_bash) and every suit's weapon lists."""
+    ev.get("weaponRows", {}).pop(code, None)
+    ev.get("weaponTuning", {}).pop(code, None)
+    if "animCopies" in ev:
+        ev["animCopies"] = [c for c in ev["animCopies"] if c.get("shieldBash") != code]
+        if not ev["animCopies"]:
+            ev.pop("animCopies")
+    for k in ("weaponRows", "weaponTuning"):
+        if k in ev and not ev[k]:
+            ev.pop(k)
+    for u in ev.get("units", []):
+        for k, lst in list(u.get("equip", {}).items()):
+            u["equip"][k] = [e for e in lst if e[0] != code]

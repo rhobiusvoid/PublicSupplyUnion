@@ -52,6 +52,11 @@ def steps(app):
         if not before:
             app.ev.pop("newWeapons")
         app.weapon_tuning_deleted("wa_pxy_99_99")
+        # shield bash tab (2026-12-17): a listed passive shield, one outside every loadout; the styles list
+        for c in ("sh_gm__00_00", "sh_zk2_00_00"):
+            assert wt.is_passive_shield(c)
+            wt.draw_shield_bash(c)
+        assert not wt.is_passive_shield("sh_hvg_00_00") and len(wt.bash_styles()) >= 20, len(wt.bash_styles())
 
     def wt_rows():
         """weaponRows editor on the built tables: a stock melee weapon on one suit (edited, then undone)"""

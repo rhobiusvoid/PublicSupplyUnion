@@ -114,3 +114,36 @@ class NoQuickGroups(unittest.TestCase):
         self.assertEqual(len(out) % 16, 0)
         with self.assertRaises(ValueError):  # another game version: refuse rather than ship a half-edited script
             U.no_quick_groups(b"IsEnableGroup = function ()\r\nreturn true\r\nend\r\n")
+
+
+class ShieldBash(unittest.TestCase):
+    def test_make_and_drop(self):
+        from psu_suite import events_build as E
+        game_all = [["wg_x_00_00", 0, ""], ["sh_x_00_00", 0, ""], ["at_all_00_00", 0, ""]]
+        ev = {"units": [{"code": "x_00", "level": 2, "level_cells": {"HP": 1}}], "animCopies": [{"from": "a", "to": "b", "clips": ["k"]}]}
+        E.make_shield_bash(ev, "sh_x_00_00", "x_00", "sh_hvg_00_00", "hvg_00", "sh_x_90_00", "X Shield Bash", game_all)
+        w = ev["newWeapons"][0]
+        self.assertEqual((w["from"], w["model_from"], w["icon_from"]), ("sh_hvg_00_00", "sh_x_00_00", "sh_x_00_00"))
+        self.assertEqual(ev["weaponRows"]["sh_x_90_00"]["melee"], {"x_00": {"from": "hvg_00"}})
+        self.assertEqual([e[0] for e in ev["units"][0]["equip"]["all"]],
+                         ["wg_x_00_00", "sh_x_00_00", "sh_x_90_00", "at_all_00_00"])  # right after the shield
+        self.assertEqual(len([c for c in ev["animCopies"] if c.get("shieldBash")]), 2)
+        E.drop_shield_bash(ev, "sh_x_90_00")
+        ev["newWeapons"].pop()
+        self.assertNotIn("weaponRows", ev)
+        self.assertEqual(ev["animCopies"], [{"from": "a", "to": "b", "clips": ["k"]}])
+        self.assertNotIn("sh_x_90_00", [e[0] for e in ev["units"][0]["equip"]["all"]])
+
+    def test_default_row_style(self):
+        from psu_suite import events_build as E
+        ev = {}
+        E.make_shield_bash(ev, "sh_x_00_00", "x_00", "sh_c1k_00_00", "c1k_00", "sh_x_90_00", "B", [], donor_row_own=False)
+        self.assertNotIn("weaponRows", ev)
+        self.assertEqual(ev["units"], [{"code": "x_00", "level": 1, "equip": {"all": [["sh_x_90_00", 0, ""]]}}])
+
+    def test_shield_outside_the_list_goes_above_the_actions(self):
+        from psu_suite import events_build as E
+        ev = {}
+        E.make_shield_bash(ev, "sh_x_00_00", "x_00", "sh_hvg_00_00", "hvg_00", "sh_x_90_00", "B",
+                           [["wg_x_00_00", 0, ""], ["at_all_00_00", 0, ""], ["at_all_04_00", 0, ""]])
+        self.assertEqual([e[0] for e in ev["units"][0]["equip"]["all"]], ["wg_x_00_00", "sh_x_90_00", "at_all_00_00", "at_all_04_00"])

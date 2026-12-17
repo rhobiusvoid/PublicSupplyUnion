@@ -157,7 +157,8 @@ class Suite:
                 t.prep()
 
     def weapon_tuning_deleted(self, code):
-        self.ev.get("weaponTuning", {}).pop(code, None)
+        from . import events_build as E
+        E.drop_shield_bash(self.ev, code)  # its rows, motion copies and every weapon list entry go with it
         self.P.text.pop("$weapon_" + code, None)
         self.register_new_weapons()
 
