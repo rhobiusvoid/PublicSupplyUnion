@@ -52,5 +52,49 @@ class Suite(unittest.TestCase):
             animbank.motion_source({"kind": "nope"})
 
 
+class SecondFormAim(unittest.TestCase):
+    def test_second_form_gets_the_2_and_3_sets(self):
+        from psu_suite import animbank
+        clip = b"BFANIMH" + bytes(9)
+        files = {"a0_base_fa0_t5_anim.bin": clip, "x1_atck_fa0_t1_anim.bin": clip + b"x",
+                 "a2_run__fa0_t5_anim.bin": b"own", "ms_768_has_anim.bin": b"h"}
+        out = animbank.form2_aim(files)
+        self.assertEqual(out["a2_base_fa0_t5_anim.bin"], clip)
+        self.assertEqual(out["x3_atck_fa0_t1_anim.bin"], clip + b"x")
+        self.assertEqual(out["a2_run__fa0_t5_anim.bin"], b"own")  # a clip the pack has stays
+        self.assertNotIn("m2_768_has_anim.bin", out)
+        self.assertEqual(len(out), 6)
+
+    def test_only_banks_with_a_second_form(self):
+        from psu_suite import animbank
+        units = [{"code": "a", "look": {"ユニットアニメ": "b1"}},
+                 {"code": "b", "form_of": "a", "look": {"ユニットアニメ": "b1"}},
+                 {"code": "c", "look": {"ユニットアニメ": "b2"}}]
+        self.assertTrue(animbank.has_second_form("b1", units))
+        self.assertFalse(animbank.has_second_form("b2", units))
+
+
+class PooledStrings(unittest.TestCase):
+    def test_rows_given_one_new_string_share_its_offset(self):
+        # the game groups a model's unit_emissive rows by the modelCode cells' string pointers
+        from psu.containers import cpk
+        from psu_suite import csvb, events_build as E
+        try:
+            b = cpk.PatchArchive().read("unit_emissive.bin")
+        except FileNotFoundError as e:
+            raise unittest.SkipTest(str(e))
+        n = len(E.table_rows(b, "UNIQUE"))
+        b = E.set_rows(b, "UNIQUE", n + 2, template_row=0)
+        for k in (n, n + 1):
+            b = E.set_cells(b, "UNIQUE", k, {0: "psu_zz", 2: "emi_id01"})
+        _, ds, hdr = csvb.parse_bytes(bytes(b))
+        d = {x["name"]: x for x in ds}["UNIQUE"]
+        offs, _ = csvb.layout(d)
+        cell = lambda r, c: bytes(b[d["dataoff"] + r * d["stride"] + offs[c]:][:8])
+        self.assertEqual(cell(n, 0), cell(n + 1, 0))
+        self.assertEqual(cell(n, 2), cell(0, 2) if E.table_rows(b, "UNIQUE")[0][2] == "emi_id01" else cell(n + 1, 2))
+        self.assertEqual(E.table_rows(b, "UNIQUE")[n + 1][:3], ["psu_zz", E.table_rows(b, "UNIQUE")[0][1], "emi_id01"])
+
+
 if __name__ == "__main__":
     unittest.main()

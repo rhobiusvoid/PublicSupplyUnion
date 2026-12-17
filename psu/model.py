@@ -206,12 +206,52 @@ class Model:
         self.material_names = names.read_block(self.mdl, q(0x98))
         return n
 
+    # ---------------------------------------------------------------- bone lists
+    def extend_palette(self, mesh, bones):
+        """Add bones (node names) to a mesh's bone list (palette), e.g. finger bones a part didn't have: weights on a
+        bone outside the list fold onto a parent (replace_geometry). The slots already there keep their numbers (the
+        vertices point at them), so nothing else in the model changes. The longer list goes at the end of the palette
+        array; the name blocks right after it move down to make room (the header's two pointers to them follow; the
+        blocks only hold offsets relative to themselves). The old list's bytes stay, unused.
+        Call before replace_geometry. -> the mesh's new palette (node numbers)"""
+        me = self.meshes[mesh]
+        by_name = {n.name: n.index for n in self.nodes}
+        missing = [b for b in bones if b not in by_name]
+        if missing:
+            raise ValueError(f"the model has no bones {missing}")
+        add = [by_name[b] for b in bones if by_name[b] not in me.palette]
+        if not add:
+            return me.palette
+        new = me.palette + add
+        if len(new) > 255:
+            raise ValueError("a bone list holds at most 255 bones")
+        q = lambda o: struct.unpack_from("<Q", self.mdl, o)[0]  # noqa: E731
+        end = self.p_palette + max(m.pal_off + 2 * m.pal_size for m in self.meshes)
+        names_at = min(q(0x90), q(0x98))
+        if names_at < end:
+            raise ValueError("unexpected layout: names before the end of the bone lists")
+        if end + 2 * len(new) > names_at:
+            delta = (end + 2 * len(new) - names_at + 15) & ~15  # the blocks stay 16-byte aligned
+            self.mdl[names_at:names_at] = bytes(delta)
+            for o in (0x90, 0x98):
+                struct.pack_into("<Q", self.mdl, o, q(o) + delta)
+        if end - self.p_palette > 0xFFFF:
+            raise ValueError("the bone lists are too long for a 16-bit offset")
+        struct.pack_into(f"<{len(new)}H", self.mdl, end, *new)
+        struct.pack_into("<2H", self.mdl, self.p_meshes + MESH * mesh + 0x18, len(new), end - self.p_palette)
+        self.node_names = names.read_block(self.mdl, q(0x90))
+        self.material_names = names.read_block(self.mdl, q(0x98))
+        self.meshes[mesh] = Mesh(self, mesh)
+        for i in range(me.first_sub, me.first_sub + me.sub_count):
+            self.submeshes[i] = Submesh(self, i)
+        return self.meshes[mesh].palette
+
     # ---------------------------------------------------------------- writing geometry
     def replace_geometry(self, s, positions, normals, uvs, triangles, bones=None, weights=None):
         """Give submesh s new geometry (model space, game axes), in the submesh's own vertex format.
         bones: N x 4 node numbers (-1 = none), weights: N x 4 (0..1) for skinned formats; a rigid submesh rides
         its bone whole. Every byte of the common formats is written (position, bones, weights, UV, normal, tangent
-        frame: frame_tail); bytes of other formats are copied from the closest original vertex. Counts, bounds and offsets are recomputed (relayout). -> [warnings]"""
+        frame: frame_tail, except on vertices left unchanged, which keep their own); bytes of other formats are copied from the closest original vertex. Counts, bounds and offsets are recomputed (relayout). -> [warnings]"""
         sm = self.submeshes[s]
         P = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
         N = np.asarray(normals, dtype=np.float64).reshape(-1, 3)
@@ -254,6 +294,13 @@ class Model:
         Nn = np.where(np.abs(ln - 1) > 0.01, N / np.maximum(ln, 1e-12), N)  # the game's own are a hair off unit
         raw[:, sm.uv_at + 4:sm.uv_at + 8] = Nn[:, :2].astype("<f2").view(np.uint8).reshape(n, 4)
         raw[:, sm.tail_at:sm.tail_at + 4] = frame_tail(P, Nn, UV, T)
+        if n == sm.vert_count:  # 12-17: a vertex the edit left as it was keeps the game's own tangent frame
+            # (the computed one is ~3.5 deg off it; re-saving an untouched part should change nothing)
+            keep = ((P.astype(np.float32) == geo["positions"].astype(np.float32)).all(1)
+                    & (UV.astype(np.float16) == geo["uvs"].astype(np.float16)).all(1)
+                    & (Nn[:, :2].astype(np.float16) == geo["normals"][:, :2].astype(np.float16)).all(1)
+                    & ((Nn[:, 2] >= 0) == (geo["normals"][:, 2] >= 0)))
+            raw[keep, sm.tail_at:sm.tail_at + 4] = old[keep, sm.tail_at:sm.tail_at + 4]
         if sm.skinned:
             mesh = self.meshes[sm.mesh]
             pal = list(mesh.palette)

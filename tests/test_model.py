@@ -97,3 +97,30 @@ class ModelRoundTrip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoneLists(unittest.TestCase):
+    def test_extend_palette_keeps_everything_else(self):
+        g = archive()
+        p = "unit/ms/gfm_00/gfm_00"
+        if p + "_Mdl.bin" not in set(g.names(suffix="_Mdl.bin")):
+            self.skipTest("no gfm_00 in this game")
+        m = M.Model.from_game(g, p)
+        before = {sm.index: m.geometry(sm) for sm in m.submeshes if sm.vert_count}
+        names, mats = dict(m.node_names), dict(m.material_names)
+        mesh = next(me.index for me in m.meshes if m.nodes[me.node].name == "obj_00_up")
+        others = {me.index: me.palette for me in m.meshes if me.index != mesh}
+        old = m.meshes[mesh].palette
+        new = m.extend_palette(mesh, ["LeftFinger1", "LeftFinger2", "LeftFinger3", "LeftHand"])
+        self.assertEqual(new[:len(old)], old)
+        self.assertEqual([m.nodes[b].name for b in new[len(old):]], ["LeftFinger1", "LeftFinger2", "LeftFinger3"])
+        m2 = M.Model(*m.to_bytes())  # read back from the bytes
+        self.assertEqual(m2.meshes[mesh].palette, new)
+        self.assertEqual({me.index: me.palette for me in m2.meshes if me.index != mesh}, others)
+        self.assertEqual((m2.node_names, m2.material_names), (names, mats))
+        for sm in m2.submeshes:
+            if sm.vert_count:
+                a, b = before[sm.index], m2.geometry(sm)
+                for k in ("positions", "bones", "weights", "triangles"):
+                    np.testing.assert_array_equal(a[k], b[k])
+        self.assertEqual(m.extend_palette(mesh, ["LeftFinger1"]), new)  # already there: no change

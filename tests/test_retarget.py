@@ -1,4 +1,5 @@
 import math
+import struct
 import os
 import tempfile
 import unittest
@@ -77,6 +78,32 @@ class MotionFileRetarget(unittest.TestCase):
         rt = c.track_of(b.skeleton.find("RightUpLeg"))
         rs = [c.sample(rt, 0, [f])[0] for f in range(int(round(c.length)) + 1)]
         self.assertLess(np.corrcoef(xs, rs)[0, 1], -0.9)  # the legs swing opposite
+
+
+
+class TransformBlend(unittest.TestCase):
+    def test_dip_span_splits_one_dip_over_two_clips(self):
+        """12-17: a transform's two clips share one dip: the first ends at the bottom (the game holds it while it
+        swaps the unit), the second starts there and rises back, so nothing jumps at the cut."""
+        g = archive()
+        files = retarget.bank_files(g.read_stock(bank_path("ms_372")))  # Loto: a0_trns_fa0 (9) + fa1 (20)
+        sk = retarget.Skel([v for k, v in files.items() if k.endswith("_skel.bin")][0])
+        jr = sk.names.index("JointRoot")
+        spec = {"blend": ["a0_base_fa0", "a0_base_fa0"], "knee_dip": 1.5}  # hips down, feet planted
+        down = retarget.blend_clips(files, sk, "a0_trns_fa0", {**spec, "dip_span": [0, 0.5]})
+        up = retarget.blend_clips(files, sk, "a0_trns_fa1", {**spec, "dip_span": [0.5, 1]})
+
+        def heights(new):
+            name = next(n for n in new if n.endswith("_ll_anim.bin") or n.endswith("_ln_anim.bin"))
+            L = int(round(struct.unpack_from("<f", new[name], 0x54)[0]))
+            return [v[1] for v in retarget.template_curve(new[name], jr, L, True)]
+        a, b = heights(down), heights(up)
+        rest = sk.bind_t[jr][1]
+        self.assertAlmostEqual(a[0], rest, places=2)
+        self.assertAlmostEqual(a[-1], rest - 1.5, places=2)  # first clip ends crouched
+        self.assertAlmostEqual(b[0], a[-1], places=2)  # the second picks up exactly there
+        self.assertAlmostEqual(b[-1], rest, places=2)
+        self.assertTrue(all(x >= y - 1e-3 for x, y in zip(a, a[1:])))  # down only, no bounce
 
 
 if __name__ == "__main__":

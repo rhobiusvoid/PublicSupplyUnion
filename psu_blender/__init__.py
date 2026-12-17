@@ -408,6 +408,32 @@ class PSU_OT_export(bpy.types.Operator):
         return {"FINISHED"} if guarded(self, "Export", run) else {"CANCELLED"}
 
 
+class PSU_OT_make_package(bpy.types.Operator):
+    """Pack the export folder of a new model (its files and unit.json) into one .pmupkg for the server owner. Add
+    name, levels, stats, skills and weapons to unit.json first if you want to suggest them (see the help)"""
+    bl_idname = "psu.make_package"
+    bl_label = "Make PMU package"
+
+    def execute(self, context):
+        s = context.scene.psu
+        rig = _active_rig(context)
+        new = s.new_model.strip() or (rig["psu_model"] if rig else "")
+        folder = bpy.path.abspath(s.out_dir) if s.out_dir else os.path.join(_default_folder(), new)
+        if not os.path.isfile(os.path.join(folder, "unit.json")):
+            self.report({"ERROR"}, f"No unit.json in {folder}: export a new model (Model name set) first")
+            return {"CANCELLED"}
+
+        def run():
+            unitpackage = lib("unitpackage")
+            path, left = unitpackage.from_folder(folder)
+            if left:
+                self.report({"WARNING"}, f"Left out (not the suit's own files): {', '.join(left[:5])}")
+            self.report({"INFO"}, f"Package written: {path}")
+            return True
+
+        return {"FINISHED"} if guarded(self, "Package", run) else {"CANCELLED"}
+
+
 class PSU_OT_check(bpy.types.Operator):
     """Check a mod folder (laid out like the game's: unit/ms/..., weapon/ms/...) and write psu_check.txt into it"""
     bl_idname = "psu.check"
@@ -760,6 +786,8 @@ class PSU_PT_export(_Panel, bpy.types.Panel):
         row.prop(s, "new_bank", text="Bank")
         col.prop(s, "out_dir")
         col.operator("psu.export", icon="EXPORT")
+        if s.new_model.strip():
+            col.operator("psu.make_package", icon="PACKAGE")
         col.label(text="Edit Detail 0 meshes; new parts use this suit's own materials")
         col.label(text="Painted / replaced textures go in too (Textures panel)")
 
@@ -790,7 +818,7 @@ class PSU_PT_help(_Panel, bpy.types.Panel):
 
 
 CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_refresh_server, PSU_OT_retarget, PSU_OT_save_motion,
-           PSU_OT_texture_save, PSU_OT_texture_replace, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_check,
+           PSU_OT_texture_save, PSU_OT_texture_replace, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_make_package, PSU_OT_check,
            PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_textures, PSU_PT_export, PSU_PT_check, PSU_PT_help)
 
 

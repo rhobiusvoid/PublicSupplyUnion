@@ -453,6 +453,45 @@ def main(src, dst, seed=None, events=events_build.EVENTS):
     os.replace(tmp, dst)
     print(f"seed {seed}; gamemode_param.bin {len(gm)} -> {len(gm2)} bytes; events from {events}; "
           f"CPK {len(cpk)} -> {len(cpk2)}; wrote {dst}")
+    write_boot_copy(cpk2)
+
+
+BOOT_NAME = "boot_param/boot_param.cpk"
+BOOT_BUFFER = 0xd00000  # the game loads the built-in pack into a fixed buffer of this size
+
+
+def write_boot_copy(patch):
+    """The game also keeps its BUILT-IN table pack (game.cpk boot_param/boot_param.cpk: the same 64 tables, older)
+    loaded, and online matches resolve some data through it: rows the patch ADDS (new weapons, suits) were missing
+    there. Ship the patch as that pack too, through the launcher (data/launcher/game/upsteam002/<pack>, a loose file
+    that wins over game.cpk), keeping the original boot_version.bin so the download still counts as newer.
+    Skipped when the workspace has no launcher folder or the game folder is not set."""
+    root = os.path.dirname(HERE_ROT)
+    game = os.path.join(root, "data", "launcher", "game")
+    if not os.path.isdir(game):
+        return
+    out = os.path.join(game, "upsteam002", *BOOT_NAME.split("/"))
+    try:
+        from . import gamecpk
+        orig = gamecpk.read(BOOT_NAME, overrides=False)
+    except Exception as err:  # no game folder: leave any earlier copy alone rather than guess
+        print(f"built-in pack copy skipped ({err})")
+        return
+    cpk = cpk_compact(cpk_replace(patch, "boot_version.bin", get_file(orig, "boot_version.bin")), compress=True)
+    if len(cpk) > BOOT_BUFFER:
+        if os.path.exists(out):
+            os.remove(out)
+        print(f"WARNING: built-in pack copy is {len(cpk):,} bytes, over the game's {BOOT_BUFFER:,} byte buffer: "
+              "not shipped (new rows will not work in online matches)")
+        return
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if os.path.isfile(out) and open(out, "rb").read() == cpk:
+        return
+    tmp = out + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(cpk)
+    os.replace(tmp, out)
+    print(f"built-in pack copy {len(cpk):,} bytes -> {out}")
 
 
 def print_plan(seed=None):

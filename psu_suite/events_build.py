@@ -30,7 +30,7 @@ events.json (edited by hand or with tools/events_model.py):
                    Changes and dpShopAll. kind = units / weapons (key "rgm_00:1" = code:level), parts (key = part
                    code, c_parts_01_3), wears / accessories / marks / patterns (key = code). sell true = listed
                    (フラグ bit 1, cosmetics releaseFlag 129; a sale date of 0 or 3000 becomes 2018/9/27), false =
-                   taken off; price = DP; rank 1-15 = the pilot rank needed (1 Private 2nd Class .. 15 General,
+                   taken off (suits and weapons also leave the RT shop: bit 128); price = DP; rank 1-15 = the pilot rank needed (1 Private 2nd Class .. 15 General,
                    0 = none) and rankLevel its level; rt = RT price (cosmetics). A missing field keeps the game's.
                    A suit level sold here is made usable (release_units): flag 129, rank 1/1 when it had none, its
                    weapons at that level dated, default weapons marked, and it leaves the MS refusal list, so an
@@ -154,9 +154,19 @@ def table_header(b, table):
     return csvb.meta_names(b, hdr, csvb.rows(b, hdr, m)) if m else None
 
 
+def pooled(b, e1, e2, s):
+    """offset (from e1) of the string s in the pool b[e1:e2], or -1"""
+    b = bytes(b)
+    k = b.find(b"\0" + s + b"\0", e1 - 1, e2)
+    return k + 1 - e1 if k >= 0 else -1
+
+
 def set_cells(b, table, row, values):
-    """Overwrite cells {col: value} of one row. Strings are appended to the string pool (the pool is the end of the
-    file), so a cell never changes another row that shared the old string."""
+    """Overwrite cells {col: value} of one row. A string the pool already holds is reused (the game groups a
+    model's rows by comparing the modelCode cells' string POINTERS: unit_emissive UNIQUE rows of one model that each
+    had their own copy of the code stopped the group after the first row, so the model's other lights got no colour
+    and drew white); a new string is appended to the pool (the end of the file). Pooled strings are never changed in
+    place, so a cell never changes another row that shares its string."""
     _, ds, hdr = _parse(b)
     toff, e1, e2, e3, doff = hdr
     assert e2 == e3 == len(b), "string pool is not at the end of the file"
@@ -174,9 +184,11 @@ def set_cells(b, table, row, values):
         at = d["dataoff"] + row * d["stride"] + offs[c]
         if t == 27:
             s = v.encode()
-            if s not in pool:
-                pool[s] = len(b) - e1
-                b += s + b"\0"
+            if s and s not in pool:
+                at_ = pooled(b, e1, e2, s)
+                pool[s] = at_ if at_ >= 0 else len(b) - e1
+                if at_ < 0:
+                    b += s + b"\0"
             struct.pack_into("<Q", b, at, pool[s] if s else 0)
         elif t == 3:
             struct.pack_into("<f", b, at, float(v))
@@ -1461,8 +1473,9 @@ def apply_dp_shop_items(cpk, shop, get_file, cpk_replace):
                         if not r[c["rank"]] and "rank" not in e:  # unreleased rows have rank 0/0; live DP suits 1/1
                             cells.update({c["rank"]: 1, c["rankLevel"]: max(1, e.get("rankLevel", 1))})
                         released.append(key)
-                else:
-                    cells[c["flag"]] = r[c["flag"]] & ~1
+                else:  # 2026-12-16: suits and weapons leave the RT shop too (128: listed there at the RP price;
+                    # the Scopedog's guns copied it from the Zaku's and showed in the RT shop)
+                    cells[c["flag"]] = r[c["flag"]] & ~(129 if kind in ("units", "weapons") else 1)
             edits[i] = cells
         cpk = cpk_replace(cpk, SHOP_KINDS[kind][0], set_numbers(b, table, edits))
     if released:

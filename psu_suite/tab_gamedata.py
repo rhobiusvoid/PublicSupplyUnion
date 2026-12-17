@@ -461,7 +461,7 @@ class GameDataTab:
             self.csv_dialog, self.csv_kind = pfd.save_file("Save the table as CSV", f"{self.file}_{self.table}.csv",
                                                            ["CSV", "*.csv"]), "export"
         imgui.same_line()
-        if U.button("Import CSV...", not busy):
+        if U.button("Import CSV...", not busy and not getattr(self.app, "balance", False)):
             from imgui_bundle import portable_file_dialogs as pfd
             self.csv_dialog, self.csv_kind = pfd.open_file("CSV to apply to this table", "", ["CSV", "*.csv"]), "import"
         U.tip("Export: the table as it will be after Save (your changes in). Import: a CSV of this table (first "

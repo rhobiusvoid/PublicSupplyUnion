@@ -117,6 +117,28 @@ class Fcmd:
                 self.tables[i] = (name, keep)
         return n
 
+    def add_group(self, table, label, bone, effect, cid=93, channel=5, pos=(0, 0, 0), rot=(0, 0, 0),
+                  scale=(1, 1, 1), frame=0.0):
+        """Append one effect group to a table, laid out like the game's own (a tank's track trail: label, bone,
+        position 14, rotation 13 in degrees, scale 12, then the effect). cid 93 = a looping effect on `channel`,
+        ended by the stop list the next clip runs (94 <channel>); 90 / 91 = one-shot effects."""
+        if table not in self.index:
+            raise KeyError(f"no table {table!r}")
+
+        def ent(*parts):
+            return (struct.pack("<f", frame) + b"".join(parts)).ljust(16, b"\0")
+
+        def s(t):
+            return struct.pack("<I", self.find_or_add(t))
+        rows = [[0, ent(struct.pack("<I", 0), s(label))],
+                [10, ent(struct.pack("<I", 0), s(bone))],
+                [14, ent(struct.pack("<3f", *pos))],
+                [13, ent(struct.pack("<3f", *rot))],
+                [12, ent(struct.pack("<3f", *scale))],
+                [cid, ent(struct.pack("<I", channel if cid == 93 else 0), s(effect))]]
+        i = self.index[table]
+        self.tables[i] = (table, list(self.tables[i][1]) + rows)
+
     def rename_strings(self, mapping, tables=None):
         """Point every string parameter equal to a key of mapping {old: new} at the new string (sounds, effects:
         a suit's own drive / step / landing sounds), in all tables or only those whose name starts with one of

@@ -118,25 +118,19 @@ def server_patch_status():
     return _FETCHED.get("status", "")
 
 
-def fetch_server_patch(force=False, timeout=30):
-    """Download the server's current data patch (GET /launcher/datadownload) into the cache; only when it changed
-    (ETag). -> the cached file's path, or None (no server known and nothing cached). A server that cannot be reached
-    leaves the last copy in use."""
-    if "path" in _FETCHED and not force:
-        return _FETCHED["path"]
+def fetch_from_server(route, path, check=None, timeout=30, what="file"):
+    """GET <server><route> into path when it changed (ETag kept next to it). check(body) raises ValueError for a reply
+    that is not what was asked for. -> (path or None when nothing is cached, status text). A server that cannot be
+    reached leaves the last copy in use."""
     import ssl
     import urllib.error
     import urllib.request
-    path = os.path.join(cache_dir(), "server_patch.json")
     tag_path = path + ".etag"
     have = os.path.isfile(path)
     addr = server_address()
     if addr is None:
-        _FETCHED.update(path=path if have else None,
-                        status="server patch: cached copy" if have else "")
-        return _FETCHED["path"]
-    req = urllib.request.Request(addr + "/launcher/datadownload",
-                                 headers={"User-Agent": "PublicSupplyUnion"})
+        return (path if have else None), (f"{what}: cached copy" if have else f"{what}: no server known")
+    req = urllib.request.Request(addr + route, headers={"User-Agent": "PublicSupplyUnion"})
     if have and os.path.isfile(tag_path):
         with open(tag_path, encoding="utf-8") as f:
             req.add_header("If-None-Match", f.read().strip())
@@ -146,21 +140,39 @@ def fetch_server_patch(force=False, timeout=30):
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             body, tag = r.read(), r.headers.get("ETag", "")
-        if not body.lstrip().startswith(b"{"):
-            raise ValueError("the server's reply is not a data patch")
+        if check is not None:
+            check(body)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".part", "wb") as f:
             f.write(body)
         os.replace(path + ".part", path)
         with open(tag_path, "w", encoding="utf-8") as f:
             f.write(tag)
-        status = "server patch: downloaded (updated)"
+        status = f"{what}: downloaded (updated)"
     except urllib.error.HTTPError as e:
-        status = "server patch: up to date" if e.code == 304 else f"server patch: server answered {e.code}"
+        status = f"{what}: up to date" if e.code == 304 else f"{what}: server answered {e.code}"
     except (OSError, ValueError) as e:
-        status = f"server patch: server not reachable ({e.__class__.__name__})"
-    _FETCHED.update(path=path if os.path.isfile(path) else None,
-                    status=status + ("" if os.path.isfile(path) or "up to date" in status else ", none cached"))
-    return _FETCHED["path"]
+        status = f"{what}: server not reachable ({e.__class__.__name__})"
+    have = os.path.isfile(path)
+    return (path if have else None), status + ("" if have or "up to date" in status else ", none cached")
+
+
+def fetch_server_patch(force=False, timeout=30):
+    """Download the server's current data patch (GET /launcher/datadownload) into the cache; only when it changed
+    (ETag). -> the cached file's path, or None (no server known and nothing cached). A server that cannot be reached
+    leaves the last copy in use."""
+    if "path" in _FETCHED and not force:
+        return _FETCHED["path"]
+
+    def check(body):
+        if not body.lstrip().startswith(b"{"):
+            raise ValueError("the server's reply is not a data patch")
+    path, status = fetch_from_server("/launcher/datadownload", os.path.join(cache_dir(), "server_patch.json"), check,
+                                     timeout, "server patch")
+    if status == "server patch: no server known":
+        status = ""
+    _FETCHED.update(path=path, status=status)
+    return path
 
 
 def patch_path():

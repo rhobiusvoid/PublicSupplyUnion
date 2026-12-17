@@ -947,10 +947,12 @@ def rot_add(new, sk, adds):
 HALF_TWIN = {"ln": ("ln", "ll"), "un": ("un", "ul"), "ll": ("ll", "ln"), "ul": ("ul", "un")}
 
 
-def knee_dip(sk, rots, trans, L, depth):
+def knee_dip(sk, rots, trans, L, depth, span=(0.0, 1.0)):
     """r13: the hips dip by depth * sin(pi t) (JointRoot height) while both ankles stay where they were: two-bone IK
     per leg (thigh + shin in the leg's own bend plane, the knee bending toward where it already points), each foot
-    keeping its world angle. -> (rots, trans) with Hips' children UpLeg / Leg / Foot and JointRoot's height replaced."""
+    keeping its world angle. span (s0, s1): the part of the dip this clip plays, t running s0 -> s1 (12-17: a
+    transform's two clips share one dip, (0, 0.5) down and (0.5, 1) back up). -> (rots, trans) with Hips' children
+    UpLeg / Leg / Foot and JointRoot's height replaced."""
     import math
     gi = {n: i for i, n in enumerate(sk.names)}
     jr = gi["JointRoot"]
@@ -961,7 +963,7 @@ def knee_dip(sk, rots, trans, L, depth):
     base_t = trans.get(jr) or [tuple(sk.bind_t[jr])] * (L + 1)
     jt = []
     for f in range(L + 1):
-        d = depth * math.sin(math.pi * f / max(1, L))
+        d = depth * math.sin(math.pi * (span[0] + (span[1] - span[0]) * f / max(1, L)))
         loc = {b: E(seq[f]) for b, seq in rots.items() if f < len(seq)}
         W = fk(sk, sk.bind_t, loc)
         for up, kn, ft in legs:
@@ -1001,9 +1003,15 @@ def blend_clips(files, sk, base, spec):
     each bone A's frame 0 -> B's frame 0 over the template's own length (eased), hip height (JointRoot y) dipping by
     `dip` half way. {"blend": [A, A]} holds A. For a transform (12-15: the PS2 dip started and ended on the standing
     pose, so entering GW snapped into the hover pose at the end): into the form = blend [normal idle, form idle],
-    the form's hold clips = blend [form idle, form idle], back = blend [form idle, normal idle]."""
+    the form's hold clips = blend [form idle, form idle], back = blend [form idle, normal idle].
+    "dip_span": [s0, s1] (default [0, 1]): the part of the dip / lean / knee_dip curve (sin pi t) this clip plays.
+    12-17: the game holds a transform's first clip on its last frame while it swaps the unit, then plays the
+    second, so one dip split over the pair ([0, 0.5] down, [0.5, 1] up) holds the crouch during the swap and
+    meets at the bottom with no jump (a whole dip in the 9-frame first clip read as a hiccup, then a freeze)."""
     import math
     a_base, b_base = spec["blend"]
+    s0, s1 = (float(x) for x in spec.get("dip_span", (0.0, 1.0)))
+    phase = lambda t: math.sin(math.pi * (s0 + (s1 - s0) * t))
     out = {}
     jr = sk.names.index("JointRoot") if "JointRoot" in sk.names else -1
     for name, tb in files.items():
@@ -1047,7 +1055,7 @@ def blend_clips(files, sk, base, spec):
                     k = weight(f / max(1, L))
                     v = [va[x] + d[x] * k for x in range(3)]
                     if is_t and i == jr and spec.get("dip"):
-                        v[1] -= spec["dip"] * math.sin(math.pi * f / max(1, L))
+                        v[1] -= spec["dip"] * phase(f / max(1, L))
                     seq.append(tuple(v))
                 dst[i] = seq
         # r13: translation channels the template carries but neither idle has (the old transform clips' SubRoot /
@@ -1060,10 +1068,10 @@ def blend_clips(files, sk, base, spec):
             si = sk.names.index("Spine")
             if si in rots:
                 lag = spec.get("upper_lag", 0.0)
-                rots[si] = [(v[0] + spec["lean"] * math.sin(math.pi * min(1.0, max(0.0, (f / max(1, L) - lag) / (1 - lag)))),
+                rots[si] = [(v[0] + spec["lean"] * phase(min(1.0, max(0.0, (f / max(1, L) - lag) / (1 - lag)))),
                              v[1], v[2]) for f, v in enumerate(rots[si])]
         if spec.get("knee_dip") and not upper and jr >= 0:
-            rots, trans = knee_dip(sk, rots, trans, L, spec["knee_dip"])
+            rots, trans = knee_dip(sk, rots, trans, L, spec["knee_dip"], (s0, s1))
         if spec.get("plant") and jr in trans and not upper and not spec.get("knee_dip"):
             # r13: the lower foot kept on the line between its heights in A and B (both idles stand on the ground):
             # per frame FK of the blended legs, JointRoot's height takes up the difference (the plain blend let the

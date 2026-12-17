@@ -588,6 +588,24 @@ def built_aim(aim_files, bank, new_units, bank_files, donor_files):
     return files
 
 
+def has_second_form(bank, new_units):
+    """a new suit with a second form (newUnits "form_of") uses this bank"""
+    return any(u.get("form_of") and (u.get("look") or {}).get("ユニットアニメ") == bank for u in new_units or ())
+
+
+def form2_aim(files):
+    """An aim pack's poses for a second form. In its transformed form a suit aims with the clips whose form digit is
+    2 (or 3 for the 1-variants): <letter>2_..._t5 instead of <letter>0_..._t5. A pack with only the 0/1 sets leaves
+    the transformed form's upper body still (the reticle moves, the torso doesn't). Adds a copy of every <letter>0_
+    clip as <letter>2_ and <letter>1_ as <letter>3_; clips the pack already has stay as they are."""
+    out = dict(files)
+    for n, c in files.items():
+        if is_clip(n) and len(n) > 3 and n[1] in "01" and n[2] == "_":
+            twin = n[0] + ("2" if n[1] == "0" else "3") + n[2:]
+            out.setdefault(twin, c)
+    return out
+
+
 def build_banks(copies, idx=None, data=None, new_units=None, imports=None):
     """events.json animCopies [{from, to, clips: [prefixes], replace, rename: {from prefix: to prefix}, supersede}]
     -> ({bank: .fpk bytes}, [report lines]).

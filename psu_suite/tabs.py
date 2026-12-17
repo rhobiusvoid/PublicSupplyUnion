@@ -1217,7 +1217,56 @@ class UnitsTab:
                           strength_ui(k), strength_store(k))
             imgui.end_table()
         U.note("Ranged/Melee strength are the numbers the game shows. Shop flags: 1 = sold for DP. Blank = no change.")
+        self.draw_turning(u)
         self.draw_terrain(u, row, lc)
+
+    # 2026-12-16 (community balance passes: "turn speed 1.0" said nothing): unit_param UNIQUE 通常旋回速度 etc. are
+    # degrees per frame; the game's MS stat shows value x 60 (1.0 -> 60, 1.1 -> 66) = degrees per second at 60 fps
+    # (terrain compatibility's "turning +6" = +0.1 here).
+    TURNING = (("通常旋回速度", "Turn speed"), ("しゃがみ旋回速度", "Crouching"), ("伏せ旋回速度", "Prone"),
+               ("狙撃旋回速度", "Sniping (scoped)"))
+
+    def draw_turning(self, u):
+        N = self.app.N
+        try:
+            urow = N.unique_table[N.row_of(u["code"])]
+        except ValueError:
+            return
+        uc = u.get("unique_cells", {})  # created only when a value is typed (looking changes nothing)
+        imgui.separator_text("Turning")
+        if U.begin_table("##turn", 5, 0, flags=imgui.TableFlags_.sizing_fixed_fit):
+            U.columns(("Turning", 150), ("In game", 110), ("180 deg turn", 110), ("New (in-game stat)", 140), ("Raw value", 90))
+            for col, label in self.TURNING:
+                if col not in N.unique_header:
+                    continue
+                g = urow[N.unique_header.index(col)]
+                cur = uc.get(col, g)
+                imgui.table_next_row()
+                imgui.table_set_column_index(0)
+                imgui.align_text_to_frame_padding()
+                imgui.text_colored(U.EDITED, label) if col in uc else imgui.text(label)
+                imgui.table_set_column_index(1)
+                imgui.text(f"{g * 60:.0f} deg/s")
+                U.hover(f"The game's MS stat: raw {U.fmt(g)} x 60. Raw = degrees per frame.")
+                imgui.table_set_column_index(2)
+                imgui.text(f"{180 / (cur * 60):.2f} s" if cur else "-")
+                U.hover("Time to turn around on the spot at the value in use (new if set), ignoring the stop-turn "
+                        "animation.")
+                imgui.table_set_column_index(3)
+                ch, nv = U.num_input(f"##t{col}", round(uc[col] * 60, 3) if col in uc else None, float, 0, 600,
+                                     blank=True, width=120)
+                if ch:
+                    if nv is None or abs(nv / 60 - g) < 1e-6:
+                        uc.pop(col, None)
+                    else:
+                        uc = u.setdefault("unique_cells", uc)
+                        uc[col] = round(nv / 60, 6)
+                U.hover("Type the number the game shows (deg/s); it is stored as that / 60. Blank = the game's.")
+                imgui.table_set_column_index(4)
+                imgui.text_disabled(U.fmt(cur))
+            imgui.end_table()
+        U.note("Turning = degrees per second (the stat the game shows = raw value x 60). Crouching / prone / sniping "
+               "apply in those stances.")
 
     # Terrain compatibility = hidden skills (2026-12-08, from which suits carry what): 13 ground compatibility (flag 75,
     # turning +6; GM Sniper, Ez8, Pixy, G-Qux), 12 space compatibility (flag 74, turning +6, landing cancel; Rick Dom,
@@ -1606,10 +1655,14 @@ class DPShopTab:
         return self.app.ev.setdefault("dpShop", {})
 
     def draw(self):
+        # 2026-12-16: a suit or weapon added in New Suits / New Weapons gets its rows here: reload when they change
+        sig = json.dumps([self.app.ev.get(k) for k in ("newUnits", "newWeapons", "units")], sort_keys=True, default=str)
+        if sig != getattr(self, "_sig", None):
+            self._sig, self.D = sig, None
         if self.D is None:
             def ld():
                 extra = [u["code"] for u in self.app.ev.get("units", [])]
-                self.D = S.ShopData(self.app.N, G.capture(), extra)
+                self.D = S.ShopData(self.app.N, G.capture(), extra, self.app.ev)
             if not loading(self, "the shop tables", ld):
                 return
         D = self.D

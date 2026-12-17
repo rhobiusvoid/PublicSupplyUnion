@@ -215,3 +215,52 @@ def far_model(model, tx, target=None, cell=64, report=print):
     return [w for w in warnings if "moved to" not in w] + (
         [f"far model: {sum('moved to' in w for w in warnings)} bones it has no slot for ride their parents"]
         if any("moved to" in w for w in warnings) else [])
+
+
+# ---------------------------------------------------------------- middle distance
+def _stem(model, me):
+    """mesh node name without its detail digits: obj_up00 / obj_up01 -> obj_up, obj_00_up / obj_01_up -> obj__up"""
+    import re
+    return re.sub(r"\d+", "", model.nodes[me.node].name)
+
+
+def copy_to_middle_distance(model, changed_subs):
+    """Give the detail-1 parts the full-detail geometry of the parts that changed: per matched mesh and material,
+    the biggest detail-1 part of that material gets all the detail-0 geometry of that material, the others are
+    emptied. -> warnings"""
+    warnings, moved = [], 0
+    lod0 = {_stem(model, me): me for me in model.meshes if me.lod == 0}
+    for me1 in [me for me in model.meshes if me.lod == 1]:
+        me0 = lod0.get(_stem(model, me1))
+        if me0 is None:
+            continue
+        for mat in sorted({model.submeshes[k].material for k in me0.submeshes if k in changed_subs}):
+            src = [k for k in me0.submeshes if model.submeshes[k].material == mat and model.submeshes[k].vert_count]
+            dst = sorted((k for k in me1.submeshes if model.submeshes[k].material == mat),
+                         key=lambda k: -model.submeshes[k].vert_count)
+            name = model.material_names.get(mat, mat)
+            if not dst:
+                warnings.append(f"middle distance: no {name} part in {model.nodes[me1.node].name}; it keeps the "
+                                "game's shape")
+                continue
+            if not model.submeshes[dst[0]].skinned and any(model.submeshes[k].skinned for k in src):
+                warnings.append(f"middle distance: {name} in {model.nodes[me1.node].name} is a rigid part; it keeps "
+                                "the game's shape")
+                continue
+            geos = [model.geometry(k) for k in src]
+            base, tris = 0, []
+            for gm in geos:
+                tris.append(gm["triangles"] + base)
+                base += len(gm["positions"])
+            cat = lambda key: np.concatenate([gm[key] for gm in geos]) if geos else np.zeros((0, 3))
+            w = model.replace_geometry(dst[0], cat("positions"), cat("normals"), cat("uvs"),
+                                       np.concatenate(tris) if tris else np.zeros((0, 3), int), cat("bones"),
+                                       cat("weights"))
+            moved += len(w)
+            for k in dst[1:]:
+                model.replace_geometry(k, np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 3), int),
+                                       np.zeros((0, 4), int), np.zeros((0, 4)))
+    if moved:
+        warnings.append(f"middle distance: {moved} bones the distance model does not have were folded into parents "
+                        "(fine at that range)")
+    return warnings

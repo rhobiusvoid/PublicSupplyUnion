@@ -129,6 +129,9 @@ def fcmd_renames(ev, built):
       clone    copies of whole tables under new names (at most 15 bytes), made first, e.g. a sub-list the clip
                tables run (command 110/111) that is then changed for one mode only.
       drop     command groups removed by label (fcmdtool.Fcmd.drop_groups), e.g. 斬撃 = a swing's slash trail.
+      add      {table: [{label, bone, effect, cid 93, channel 5, pos, rot, scale, frame}]}: new effect groups
+               appended (fcmdtool.Fcmd.add_group), done last, e.g. track trails at the feet like a tank's
+               (cid 93 loops on `channel` until the next clip's stop list: 94 <channel>).
     `tables` limits strings and drop to tables whose names start with one of the prefixes. -> {game path: bytes}"""
     from . import fcmdtool as F
     out = {}
@@ -146,6 +149,11 @@ def fcmd_renames(ev, built):
             f.rename_strings(r["strings"], r.get("tables"))
         if r.get("drop"):
             f.drop_groups(r["drop"], r.get("tables"))
+        for table, groups in (r.get("add") or {}).items():
+            if table not in f.index:
+                raise ValueError(f"fcmdRenames {r['model']}: no table {table!r} to add to")
+            for g in groups:
+                f.add_group(table, **{k: v for k, v in g.items() if not k.startswith("_")})
     return {p: F.write(f) for p, f in out.items()}
 
 
@@ -195,6 +203,8 @@ def wanted(ev, report=None):
                 aim = animbank.fpk_write(animbank.built_aim(
                     animbank.fpk_read(aim), bank, ev.get("newUnits"), animbank.fpk_read(banks[bank]),
                     animbank.fpk_read(G.read(animbank.bank_path(donor), overrides=False))))
+            if animbank.has_second_form(bank, ev.get("newUnits")):  # the transformed form aims with the ?2_/?3_ set
+                aim = animbank.fpk_write(animbank.form2_aim(animbank.fpk_read(aim)))
             out[f"{G.OVERRIDE}/unit/ms/aim/{bank}_aim.fpk"] = aim
         if report is not None:
             report += lines

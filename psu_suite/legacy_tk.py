@@ -1864,10 +1864,19 @@ KEEP_SOLD = "(keep)"
 class ShopData:
     """Every DP shop item row of the base patch: {kind: [(key, name, level, game values)]} plus the rank names."""
 
-    def __init__(self, N, base, extra_units=()):
+    def __init__(self, N, base, extra_units=(), ev=None):
         import base64
         from . import rotation as R
         cpk = base64.b64decode(json.load(open(base, encoding="utf-8"))["downloadData"])
+        # 2026-12-16: the suits and weapons the build adds (New Suits / New Weapons, then Unit Changes) are listed
+        # too, the way the build sees them: the DP shop is applied after those steps
+        ev = ev or {}
+        for k, f in (("newProjectiles", E.apply_new_projectiles), ("newUnits", E.apply_new_units),
+                     ("newWeapons", E.apply_new_weapons), ("units", E.apply_units)):
+            if ev.get(k):
+                cpk = f(cpk, ev[k], R.get_file, R.cpk_replace)
+        new_units = {u["code"]: u.get("name", "") for u in ev.get("newUnits", []) if not u.get("form_of")}
+        new_weapons = {w["code"]: w.get("name", "") for w in ev.get("newWeapons", [])}
         self.items = {}
         self.game = {}
         self.released = {}  # (kind, key) -> sale year (3000 or 0 = never released)
@@ -1880,6 +1889,8 @@ class ShopData:
             real = None
             if kind in ("units", "weapons"):  # like dpShopAll: only items live flags on some level (+ Unit Changes suits)
                 real = {k.rpartition(":")[0] for k, i in keys.items() if rows[i][c["flag"]]} | set(extra_units)
+                real |= set(new_units) if kind == "units" else set(new_weapons)
+                real -= {u["code"] for u in ev.get("newUnits", []) if u.get("form_of")}  # a form is not bought
             if kind == "units":  # + unreleased suits (a player level dated 3000), e.g. Jegan Escort jde_00
                 real |= {k.rpartition(":")[0] for k, i in keys.items()
                          if rows[i][c["year"]] >= 3000 and 1 <= rows[i][1] < 50 and k.rpartition(":")[0] not in halves
@@ -1894,6 +1905,9 @@ class ShopData:
                     if code not in real or not 1 <= int(lv) < 50:
                         continue
                     name = N.unit(code) if kind == "units" else N.weapon(code)
+                    own = (new_units if kind == "units" else new_weapons).get(code)
+                    if own and (name == code or name.startswith("(no English name)") or code not in name):
+                        name = f"{own} [{code}]"
                     out.append((key, name, int(lv)))
                 elif kind == "parts":
                     out.append((key, f"{N.parts.get((r[0], r[1]), key)} [{key}]", r[1]))

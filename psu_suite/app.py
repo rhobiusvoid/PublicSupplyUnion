@@ -59,11 +59,14 @@ def read_slots(ev):
 
 
 class Suite:
-    def __init__(self):
+    def __init__(self, balance=False):
+        """balance: the balance suite (psu_suite.balance): balance tabs only, no Save, Export package instead"""
         from . import pvesim
+        self.balance = balance
         self.dlg = U.Dialogs(TITLE)
         self.ev = E.load()
         self.saved = copy.deepcopy(self.ev)
+        self.master = copy.deepcopy(self.ev) if balance else None  # what a balance package is measured against
         self.P = pvesim.PveData(G.capture())
         self.slots, self.step_art = read_slots(self.ev)
         self._N = None
@@ -75,10 +78,17 @@ class Suite:
         from . import tab_saves
         from . import tab_gamedata, tab_files
         from . import tab_launcher, tab_stickers
-        self.tabs = [CampaignsTab(self), BannersTab(self), PveTab(self), T.SituationsTab(self), T.RotationTab(self),
-                     T.QuickTab(self), T.UnitsTab(self), T.WeaponTuningTab(self), T.SkillTuningTab(self),
-                     T.ShopTab(self), T.DPShopTab(self), T.MonthlyTab(self), tab_stickers.StickersTab(self), tab_gamedata.GameDataTab(self), tab_files.FilesTab(self),
-                     T.GiftsTab(self), tab_saves.SavesTab(self), tab_launcher.LauncherTab(self), T.ServerTab(self)]
+        if balance:
+            self.tabs = [T.UnitsTab(self), T.WeaponTuningTab(self), T.SkillTuningTab(self),
+                         tab_gamedata.GameDataTab(self)]
+        else:
+            self.tabs = [CampaignsTab(self), BannersTab(self), PveTab(self), T.SituationsTab(self), T.RotationTab(self),
+                         T.QuickTab(self), T.UnitsTab(self), T.WeaponTuningTab(self), T.SkillTuningTab(self),
+                         T.ShopTab(self), T.DPShopTab(self), T.MonthlyTab(self), tab_stickers.StickersTab(self),
+                         tab_gamedata.GameDataTab(self), tab_files.FilesTab(self),
+                         T.GiftsTab(self), tab_saves.SavesTab(self), tab_launcher.LauncherTab(self), T.ServerTab(self)]
+        from . import tab_import
+        self.packages = tab_import.Packages(self)
 
     @property
     def N(self):
@@ -221,6 +231,9 @@ class Suite:
         busy = self.job is not None
         dirty = self.dirty()
         imgui.align_text_to_frame_padding()
+        if self.balance:
+            self.balance_bar(dirty)
+            return
         if busy:
             imgui.text_colored(U.WARN, "Building the data patch (about a minute)...")
         elif dirty:
@@ -237,6 +250,15 @@ class Suite:
                 self.ev.pop("uncompressedPatch", None)
         U.hover("Save without CRILAYLA compression: about 10 s instead of 35 s, patch about 14 MB. Needs the PMU launcher "
                 "(its stub raises both of the game's 4 MiB patch limits to 64 MiB).")
+        imgui.same_line(imgui.get_window_width() - 2 * w - 250 - 2 * 150 - 16)
+        if U.button("Import package...", not busy, 150):
+            self.packages.ask_import()
+        U.hover("Review a balance package someone sent: every change with a tick box. Applying only changes this "
+                "working copy; Save makes it live.")
+        imgui.same_line()
+        if U.button("Export package...", not busy, 150):
+            self.packages.open_export()
+        U.hover("Your balance changes since the last save, as a package file to send.")
         imgui.same_line(imgui.get_window_width() - 2 * w - 30)
         if U.button("Revert", not busy and dirty, w):
             self.dlg.ask("Undo every events.json change since the last save?", self.revert)
@@ -245,6 +267,26 @@ class Suite:
             self.save()
         if imgui.is_key_chord_pressed(imgui.Key.mod_ctrl | imgui.Key.s) and not busy:
             self.save()
+        self.packages.draw()
+        self.dlg.draw()
+        self.exit_check()
+
+    def balance_bar(self, dirty):
+        """the balance suite's bottom bar: no Save; changes leave as a package"""
+        if dirty:
+            imgui.text_colored(U.EDITED, "Changed since the master (not exported yet). " + self.status)
+        else:
+            imgui.text_disabled(self.status or "No changes since the master.")
+        w = 110
+        imgui.same_line(imgui.get_window_width() - w - 260 - 30)
+        if U.button("Export balance package...", dirty, 260):
+            self.packages.open_export()
+        U.hover("Your changes since the master as a package file for the server owner, who reviews each change "
+                "before taking it.")
+        imgui.same_line()
+        if U.button("Revert", dirty, w):
+            self.dlg.ask("Undo every change since the master?", self.revert)
+        self.packages.draw()
         self.dlg.draw()
         self.exit_check()
 
@@ -324,6 +366,11 @@ class Suite:
                 result["prices"] = self.write_gacha_prices(ev)
                 from . import newweapons
                 result["files"] = newweapons.deliver(ev)
+                try:  # the balance suite's master (served at /launcher/balance)
+                    from . import balance
+                    balance.write_master(ROOT)
+                except OSError as err:
+                    result["master"] = str(err)
             except (Exception, SystemExit) as err:  # the builders exit on bad specs: show it, keep the window open
                 result["error"] = err
                 for p in (E.EVENTS + ".building", os.path.join(ROOT, "fixtures", OUT_PATCH + ".building")):
@@ -1175,17 +1222,46 @@ def save_headless(app):
     return 1 if app.status == "Saving failed." else 0
 
 
+def import_headless(app, path):
+    """python -m psu_suite --import PKG [--save]: what Import package + Apply does with every clean change ticked"""
+    out = []
+    app.dlg.error = app.dlg.info = lambda msg, *a, **k: out.append(str(msg))
+    P = app.packages
+    P.open_import(path)
+    if P.imp is None:
+        print("\n".join(out) or "Not imported.")
+        return 1
+    items = P.imp["items"]
+    from psu import package as K
+    print(f"{len(items)} changes: " + ", ".join(f"{sum(1 for i in items if i.state == s)} {s}"
+                                            for s in (K.CLEAN, K.CONFLICT, K.ALREADY)))
+    P.apply_import()
+    print("\n".join(out + [app.status]))
+    return 0 if P.imp is None and "failed" not in app.status.lower() else 1
+
+
 def main():
+    balance = "--balance" in sys.argv[1:]
     try:
-        app = Suite()
+        app = Suite(balance=balance)
     except (OSError, ValueError, KeyError) as err:
         print(f"Could not start: {err}")
         traceback.print_exc()
         return 1
+    if "--import" in sys.argv[1:]:  # take a package's clean changes (the Import window's defaults), for scripts
+        rc = import_headless(app, sys.argv[sys.argv.index("--import") + 1])
+        if rc or "--save" not in sys.argv[1:]:
+            if not rc:
+                from . import events_build as _E
+                _E.save(app.ev)  # without --save: events.json only, the patch is built at the next Save
+                print("events.json written; Save builds the patch.")
+            return rc
     if "--save" in sys.argv[1:]:
         return save_headless(app)
     rp = hello_imgui.RunnerParams()
-    rp.app_window_params.window_title = TITLE
+    rp.app_window_params.window_title = TITLE if not balance else "PMU balance suite"
+    if balance:
+        app.status = os.environ.get("PSU_BALANCE_STATUS", "")
     rp.app_window_params.window_geometry.size = (1600, 980)
     rp.app_window_params.restore_previous_geometry = True
     rp.imgui_window_params.default_imgui_window_type = hello_imgui.DefaultImGuiWindowType.provide_full_screen_window
@@ -1193,7 +1269,7 @@ def main():
     rp.callbacks.load_additional_fonts = load_fonts
     rp.callbacks.confirm_exit = app.confirm_exit
     rp.ini_folder_type = hello_imgui.IniFolderType.app_user_config_folder
-    rp.ini_filename = "app.ini"
+    rp.ini_filename = "app.ini" if not balance else "balance.ini"
     if os.environ.get("PMU_SMOKE"):  # test: open every tab for a few frames, then quit (see tools/smoke.py)
         from . import smoke
         smoke.attach(app, rp)

@@ -4,7 +4,7 @@ import copy
 import os
 import re
 
-from imgui_bundle import ImVec2, imgui
+from imgui_bundle import ImVec2, ImVec4, imgui
 
 from . import events_build as E
 from . import legacy_tk as S
@@ -378,6 +378,9 @@ class WeaponTuningTab:
             if imgui.begin_tab_item("Stats per level")[0]:
                 self.draw_levels(c)
                 imgui.end_tab_item()
+            if imgui.begin_tab_item("Fire rate")[0]:
+                self.draw_firerate(c)
+                imgui.end_tab_item()
             if imgui.begin_tab_item("Whole weapon")[0]:
                 self.draw_unique(c)
                 imgui.end_tab_item()
@@ -391,6 +394,103 @@ class WeaponTuningTab:
                 self.draw_transplant(c)
                 imgui.end_tab_item()
             imgui.end_tab_bar()
+
+    # ---- fire rate (2026-12-16, community balance passes): 連射速度 = frames between shots, 60 frames = 1 s, so
+    # RPM = 3600 / value (6 -> 600 RPM, the Zaku MG's 15 -> 240). 0 = one shot per press.
+    def uval(self, c, col):
+        i = self.index[c]
+        k = C.col_key(self.uh, self.uh.index(col))
+        return self.entry(c).get("unique", {}).get(k, self.urows[i][self.uh.index(col)])
+
+    def lval(self, c, r, col):
+        lv = self.entry(c).get("levels", {})
+        return lv.get(str(r[1]), {}).get(col, lv.get("*", {}).get(col, r[self.lh.index(col)]))
+
+    def draw_firerate(self, c):
+        g = lambda col: self.uval(c, col) if col in self.uh else 0
+        f, burst, per, delay, reload_ = g("連射速度"), g("連射限界数"), max(1, g("同時発射数") or 1), g("発射待ち時間"), g("リロード時間")
+        hits = max(1, g("ヒット回数") or 1)
+        if f and f > 0:
+            imgui.text(f"Rate of fire {U.fmt(f)} = one shot every {f:g} frames ({f / 60:.3f} s) = {3600 / f:.0f} RPM, "
+                       f"{60 / f:.2f} shots per second")
+        else:
+            imgui.text("Rate of fire 0: one shot per trigger press (the fire delay / cooldown set the pace).")
+        bits = []
+        if per > 1:
+            bits.append(f"{per} projectiles per shot")
+        if burst:
+            bits.append(f"burst limit {burst} shots per press")
+        if delay:
+            bits.append(f"fire delay {delay:g} frames ({delay / 60:.2f} s) before the first shot")
+        if reload_:
+            bits.append(f"reload {reload_:g} frames ({reload_ / 60:.2f} s)")
+        if bits:
+            imgui.text_disabled("; ".join(bits))
+        # try a number
+        ch, v = U.num_input("##rofx", getattr(self, "_rof_try", None), float, 0, 9999, blank=True, width=80)
+        if ch:
+            self._rof_try = v
+        imgui.same_line()
+        t = getattr(self, "_rof_try", None)
+        imgui.text(f"try a value: {3600 / t:.0f} RPM ({60 / t:.2f}/s)" if t else "try a value (frames) -> RPM")
+        ch, v = U.num_input("##rpmx", getattr(self, "_rpm_try", None), float, 0, 99999, blank=True, width=80)
+        if ch:
+            self._rpm_try = v
+        imgui.same_line()
+        t = getattr(self, "_rpm_try", None)
+        imgui.text(f"RPM wanted: rate of fire {3600 / t:.2f} frames (the game needs whole frames: {round(3600 / t)} = "
+                   f"{3600 / max(1, round(3600 / t)):.0f} RPM)" if t else "RPM wanted -> rate of fire value")
+        # timeline: the first 3 seconds of holding the trigger with a full magazine (Lv1)
+        rows = sorted(self.levels[c], key=lambda r: r[1])
+        if not rows:
+            return
+        mag0 = self.lval(c, rows[0], "装弾数") if "装弾数" in self.lh else 0
+        use0 = max(1, self.lval(c, rows[0], "消費弾数") or 1) if "消費弾数" in self.lh else 1
+        shots_mag = int(mag0 // use0) if mag0 else 999
+        secs = 3.0
+        W, H = max(300.0, imgui.get_content_region_avail().x - 20), 46.0
+        p0 = imgui.get_cursor_screen_pos()
+        dl = imgui.get_window_draw_list()
+        col = lambda r, g_, b, a=1.0: imgui.get_color_u32(ImVec4(r, g_, b, a))
+        dl.add_rect_filled(p0, ImVec2(p0.x + W, p0.y + H), col(0.12, 0.12, 0.14))
+        for k in range(int(secs) + 1):
+            x = p0.x + W * k / secs
+            dl.add_line(ImVec2(x, p0.y), ImVec2(x, p0.y + H), col(0.4, 0.4, 0.45), 1.0)
+            dl.add_text(ImVec2(x + 3, p0.y + H - 15), col(0.6, 0.6, 0.65), f"{k} s")
+        t, n, shown = float(delay or 0), 0, 0
+        step = f if f and f > 0 else 0
+        while t <= secs * 60 and n < shots_mag and shown < 400:
+            x = p0.x + W * t / (secs * 60)
+            dl.add_line(ImVec2(x, p0.y + 4), ImVec2(x, p0.y + H - 18), col(1.0, 0.75, 0.25), 2.0)
+            n += 1
+            shown += 1
+            if not step or (burst and n % burst == 0 and step):
+                break
+            t += step
+        imgui.dummy(ImVec2(W, H + 4))
+        imgui.text_disabled(f"Holding the trigger from a full Lv1 magazine: {n} shot(s) in the first {secs:g} s"
+                            + (" (stops at the burst limit; press again)" if burst and step else "")
+                            + (" (magazine empty)" if n >= shots_mag else ""))
+        # per level: damage over time
+        if U.begin_table("##rof", 7, 0, flags=imgui.TableFlags_.sizing_fixed_fit):
+            U.columns(("Level", 60), ("Damage", 80), ("Magazine", 80), ("Shots / mag", 90), ("Empties in", 90),
+                      ("DPS (firing)", 100), ("DPS (with reload)", 130))
+            for r in rows:
+                dmg = self.lval(c, r, "威力") if "威力" in self.lh else 0
+                mag = self.lval(c, r, "装弾数") if "装弾数" in self.lh else 0
+                use = max(1, self.lval(c, r, "消費弾数") or 1) if "消費弾数" in self.lh else 1
+                shots = int(mag // use) if mag else 0
+                hit = dmg * per * hits
+                empt = ((shots - 1) * step + (delay or 0)) / 60 if shots and step else None
+                dps = hit * 60 / step if step else None
+                cyc = (empt or 0) + (reload_ or 0) / 60
+                dpsr = hit * shots / cyc if shots and cyc > 0 else None
+                U.row_cells(f"Lv{r[1]}", U.fmt(dmg), U.fmt(mag), str(shots) if shots else "-",
+                            f"{empt:.2f} s" if empt is not None else "-", f"{dps:.0f}" if dps else "-",
+                            f"{dpsr:.0f}" if dpsr else "-")
+            imgui.end_table()
+        U.note("Raw numbers before the target's defence and the hit-location / vs-MS corrections. Edits from the other "
+               "tabs count. Common values: 5 = 720 RPM, 6 = 600, 8 = 450, 10 = 360, 12 = 300, 15 = 240, 20 = 180.")
 
     # ---- projectile looks: weapon_param 弾番号 = a bullet_view_param UNIQUE row (model, trail, hit effects, spin)
     def looks(self):

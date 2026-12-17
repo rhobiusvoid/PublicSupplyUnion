@@ -4,6 +4,7 @@ quits and prints what failed. Nothing is saved (Save is never pressed; edits sta
     PMU_SMOKE=1 python tools/app.py
 """
 import copy
+import os
 import sys
 import traceback
 
@@ -14,19 +15,21 @@ FRAMES = 3
 
 def steps(app):
     """[(name, fn)]: fn() draws something inside a window."""
+    byname = {t.title: t for t in app.tabs}
     out = [(f"tab {t.title}", (lambda t=t: app.draw_tab_strict(t))) for t in app.tabs]
-    wt = app.tab("Weapon Tuning")
-    gd = app.tab("Game Data")
-    ut = app.tab("Unit Changes")
-    sv = app.tab("Saves")
-    sit = app.tab("Situation Battles")
-    qt = app.tab("Quick Events")
-    pv = app.tab("Battle Simulator")
+    wt = byname.get("Weapon Tuning")
+    gd = byname.get("Game Data")
+    ut = byname.get("Unit Changes")
+    sv = byname.get("Saves")
+    sit = byname.get("Situation Battles")
+    qt = byname.get("Quick Events")
+    pv = byname.get("Battle Simulator")
 
     def wt_all():
         for c in ("wg_gng_00_00", "at_gng_00_00", "wf_smb_02_00", "wc_gm3_00_00"):
             if c in wt.index:
                 wt.draw_levels(c)
+                wt.draw_firerate(c)
                 wt.draw_unique(c)
                 wt.draw_links(c)
                 wt.draw_transplant(c)
@@ -40,6 +43,7 @@ def steps(app):
         wt.draw_weapon("wa_pxy_99_99")
         wt.draw_new("wa_pxy_99_99", wt.new_entry("wa_pxy_99_99"))
         wt.draw_levels("wa_pxy_99_99")
+        wt.draw_firerate("wa_pxy_99_99")
         wt.draw_look("wa_pxy_99_99")
         wt.draw_links("wa_pxy_99_99")
         wt.draw_unique("wa_pxy_99_99")
@@ -170,7 +174,68 @@ def steps(app):
         lt.draw_add()
         lt.cpk = None
 
-    out += [("Launcher Files views", lf_all)]
+    pk = {"f": 0}
+
+    def pkg_all():
+        """Import/Export package windows: a package made from edits of the real data, reviewed, applied, undone"""
+        import tempfile
+        from . import package as K
+        P = app.packages
+        if pk["f"] == 0:
+            pk["before"] = copy.deepcopy(app.ev)
+            theirs = copy.deepcopy(app.ev)
+            u = theirs["units"][0]
+            u.setdefault("level_cells", {})["HP"] = 1234
+            theirs.setdefault("weaponTuning", {}).setdefault("wg_gng_00_00", {}).setdefault("levels", {})                 .setdefault("1", {})["威力"] = 9999
+            theirs.setdefault("skillTuning", {})["#1582"] = {"cond": 0, "cv1": 0, "cv2": 0, "time": 0,
+                                                             "effects": [[459, 99]]}
+            theirs.setdefault("tableEdits", {}).setdefault("weapon_param.bin", {}).setdefault("INFIGHT", {})                 .setdefault("333", {})["#28"] = 1
+            pk["dir"] = tempfile.mkdtemp()
+            path = os.path.join(pk["dir"], "smoke" + K.EXT)
+            K.write(path, K.make(app.ev, theirs, title="smoke"))
+            app.ev["units"][0].setdefault("level_cells", {})["HP"] = 4321  # owner changed it since: a conflict
+            P.log_dir = pk["dir"]
+            P.open_import(path)
+            assert P.imp is not None, "package did not open"
+            st = {"/".join(it.path[:1]): it.state for it in P.imp["items"]}
+            assert st["units"] == K.CONFLICT and st["weaponTuning"] == K.CLEAN, st
+        pk["f"] += 1
+        if P.imp is not None:
+            P.filter["hidden"] = pk["f"] == 2
+            P.draw_import()
+        if pk["f"] == FRAMES + 1:
+            P.apply_import()
+            assert app.ev["weaponTuning"]["wg_gng_00_00"]["levels"]["1"]["威力"] == 9999
+            assert app.ev["units"][0]["level_cells"]["HP"] == 4321  # the conflict stayed unticked
+            assert os.listdir(pk["dir"]) and any(n.endswith(".json") for n in os.listdir(pk["dir"]))
+            P.open_export()  # the import is now a change since the last save
+            assert P.exp is not None and P.exp["items"], "export found nothing"
+            P.draw_export()
+            P.exp = None
+            P.filter["hidden"] = False
+            app.ev = pk["before"]
+            for t in app.tabs:
+                if hasattr(t, "reset"):
+                    t.reset()
+
+    if getattr(app, "balance", False):  # the balance suite: its four tabs and the export
+        def bal_export():
+            from . import package as K
+            P = app.packages
+            before = copy.deepcopy(app.ev)
+            app.ev.setdefault("weaponTuning", {}).setdefault("wg_gng_00_00", {}).setdefault("levels", {})                 .setdefault("1", {})["威力"] = 9999
+            app.ev.setdefault("newWeapons", []).append({"code": "wa_x_99_99", "from": "wa_efn_00_00"})
+            P.open_export()
+            assert P.exp and [it.path for it in P.exp["items"]] == [
+                ["weaponTuning", "wg_gng_00_00", "levels", "1", "威力"]], P.exp and P.exp["items"]
+            assert P.exp["left"] == ["newWeapons"], P.exp["left"]
+            P.draw_export()
+            assert K.master_hash(app.master) == K.master_hash(before)
+            P.exp = None
+            app.ev = before
+        return out + [("Weapon Tuning views", wt_all), ("Game Data views", gd_all), ("Unit Changes views", ut_all),
+                      ("Balance export", bal_export)]
+    out += [("Launcher Files views", lf_all), ("Import/Export package", pkg_all)]
     out += [("Weapon Tuning views", wt_all), ("Weapon Tuning own rows", wt_rows), ("Game Data views", gd_all), ("Unit Changes views", ut_all),
             ("Saves views", sv_all), ("Situation suit editor", sit_all), ("Quick Events editor", qt_all),
             ("Battle Simulator waves", pv_all), ("Banners editor", ban_all)]
@@ -198,6 +263,8 @@ def attach(app, rp):
                 print(f"--- {name}\n{err}")
             changed = app.ev != ev0
             print("smoke: events changed in memory by the views:", changed)
+            if changed:
+                print("  differing keys:", [k for k in set(app.ev) | set(ev0) if app.ev.get(k) != ev0.get(k)])
             hello_imgui.get_runner_params().app_shall_exit = True
             return
         if st["i"] == len(app.tabs) and st["f"] == 0:

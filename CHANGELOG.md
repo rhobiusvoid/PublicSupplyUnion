@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Suite, import packages (.pmupkg): "Import package..." reviews a balance package change by change (started from /
+  yours now / theirs, conflicts unticked, unnamed fields marked, shared skills show who carries them) and applies only
+  what is ticked; "Export package..." writes your balance changes as one. The format is psu/package.py.
+- Unit packages (a new suit in one .pmupkg, psu/unitpackage.py): its model files plus a unit block (donor suit,
+  code, name, levels, stats in plain names such as hp / ranged_boost / turn_speed, skills, weapons, default paint).
+  Anything left out is the donor's. The add-on's Export panel has "Make PMU package" for a new model (unit.json in
+  the export folder can be filled in by hand first). Suite Import takes them: every field has a tick box, the files
+  go to data/models/<model>/ with the model line, and a taken suit code or model is refused.
+  `python -m psu_suite --import PKG [--save]` does the same without the window.
+- Library: Model.extend_palette adds bones to a part's bone list (e.g. finger bones a stock part lacks), so a new
+  hand's finger weights no longer fold onto the hand. Existing slots keep their numbers; the name blocks move down.
+- Library: copy_to_middle_distance moved from the add-on's exporter to psu/lod.py (scripts can use it).
+- Balance suite: `python -m psu_suite --balance` (or the release built by tools/make_balance_release.py, Python
+  included): Unit Changes, Weapon Tuning, Skill Tuning, Game Data, working from the server's balance master
+  (GET /launcher/balance; the full suite's Save writes it); Export balance package instead of Save.
+- Suite: GW-style second forms get their transformed aim poses; table strings already in the pool are reused.
+
 ## 0.2.2 (2026-12-12)
 
 - Suite, built models (a new suit whose model was built outside the game, data/models/<model>/joints.json):
