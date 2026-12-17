@@ -763,7 +763,8 @@ class PSU_PT_textures(_Panel, bpy.types.Panel):
                     row.label(text=os.path.basename(path))
                     op = row.operator("psu.texture_replace", text="", icon="X")
                     op.tex_set, op.role, op.clear = t, role, True
-        col.label(text="The far set is rebuilt at export when the far model is", icon="INFO")
+        col.label(text="Far set: rebuilt from the full-detail sets at export", icon="INFO")
+        col.label(text="whenever a texture or the mesh changed. Leave it empty.")
 
 
 class PSU_PT_export(_Panel, bpy.types.Panel):
