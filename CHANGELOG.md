@@ -11,6 +11,8 @@
   the export folder can be filled in by hand first). Suite Import takes them: every field has a tick box, the files
   go to data/models/<model>/ with the model line, and a taken suit code or model is refused.
   `python -m psu_suite --import PKG [--save]` does the same without the window.
+- Import review: raw table edits (tableEdits) say what they touch: a melee row names its melee weapon and the suit
+  it is for, columns get their English names, and a cell you never edited shows its game value as the old value.
 - Library: Model.extend_palette adds bones to a part's bone list (e.g. finger bones a stock part lacks), so a new
   hand's finger weights no longer fold onto the hand. Existing slots keep their numbers; the name blocks move down.
 - Library: copy_to_middle_distance moved from the add-on's exporter to psu/lod.py (scripts can use it).

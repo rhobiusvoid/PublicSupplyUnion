@@ -39,6 +39,82 @@ class Labels:
     def __init__(self, app):
         self.app = app
         self._tune = None
+        self._data = None
+        self._rowcache = {}
+
+    @property
+    def data(self):
+        """the game's tables (the data patch without the server's edits): what a raw table row is, its unedited cells"""
+        if self._data is None:
+            try:
+                from . import suite_data
+                self._data = suite_data.PatchData()
+            except Exception:
+                self._data = False
+        return self._data or None
+
+    def table_row(self, fname, table, row):
+        """what a raw table row is, in words: a melee row names its melee weapons and the suit it is for; a row keyed
+        by a code names that suit or weapon"""
+        key = (fname, table, row)
+        if key in self._rowcache:
+            return self._rowcache[key]
+        out = f"{fname} {table} row {row}"
+        d = self.data
+        try:
+            i = int(row)
+            rows = d.rows(fname, table) if d else []
+            if d and i >= len(rows):
+                out += " (a row the server added: a new suit's or weapon's)"
+            elif d:
+                r = rows[i]
+                N = self.app.N
+                if fname == "weapon_param.bin" and table == "INFIGHT":
+                    out = self._melee_row(d, r, i)
+                elif isinstance(r[0], str) and r[0] not in ("", "-"):
+                    name = N.weapon(r[0]) if fname.startswith("weapon") else N.unit(r[0])
+                    out += f": {name} [{r[0]}]" if name != r[0] else f": {r[0]}"
+        except (ValueError, KeyError, IndexError, TypeError):
+            pass
+        self._rowcache[key] = out
+        return out
+
+    def _melee_row(self, d, r, i):
+        """INFIGHT row = (melee number, suit row; 0 = any suit): the melee weapons with that number (弾タイプ 11,
+        個別パラメータID = the number), those the suit carries first"""
+        N = self.app.N
+        h = d.header("weapon_param.bin", "INFIGHT")
+        num, unit_row = r[h.index("格闘番号")], r[h.index("ユニットコード")]
+        uh = d.header("weapon_param.bin", "UNIQUE")
+        ct, cp = uh.index("弾タイプ"), uh.index("個別パラメータID")
+        wrows = d.rows("weapon_param.bin", "UNIQUE")
+        melee = [w[0] for w in wrows if w[ct] == 11 and w[cp] == num]
+        units = [u[0] for u in d.rows("unit_param.bin", "UNIQUE")]
+        suit = units[unit_row] if unit_row and unit_row < len(units) else None
+        if suit:
+            carried = set()
+            for e in d.rows("weapon_equip_param.bin", "UNIQUE"):
+                if e[0] == unit_row:
+                    carried |= {wrows[e[1 + 3 * k]][0] for k in range(16) if e[1 + 3 * k]}
+            mine = [w for w in melee if w in carried]
+            melee = mine or melee
+        names = ", ".join(N.weapon(w) for w in melee[:3]) + (f" +{len(melee) - 3} more" if len(melee) > 3 else "")
+        who = f"on {N.unit(suit)}" if suit else "on any suit without its own row"
+        return f"Melee row {i}: melee #{num} ({names or 'no weapon uses it'}) {who}"
+
+    def table_cell(self, path):
+        """the unedited game value of a tableEdits cell, or None"""
+        d = self.data
+        if not d or len(path) != 5:
+            return None
+        try:
+            fname, table, row, col = path[1], path[2], int(path[3]), path[4]
+            h = d.header(fname, table)
+            m = re.fullmatch(r"#(\d+)", col)
+            c = int(m.group(1)) if m else h.index(col)
+            return d.rows(fname, table)[row][c]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return None
 
     @property
     def tune(self):
@@ -74,7 +150,7 @@ class Labels:
             lab = t.key_label.get(path[1], path[1]) if t else path[1]
             return tuple(path[:2]), lab
         if s == "tableEdits" and len(path) > 3:
-            return tuple(path[:4]), f"{path[1]} {path[2]} row {path[3]}"
+            return tuple(path[:4]), self.table_row(path[1], path[2], path[3])
         if s == "newUnits" and len(path) > 1:
             return tuple(path[:2]), f"New suit {path[1]}"
         return tuple(path[:1]), s
@@ -107,15 +183,25 @@ class Labels:
         if s == "tableEdits" and rest:
             from . import columns as C
             m = re.fullmatch(r"#(\d+)", rest[0])
-            if m and path[1] == "weapon_param.bin":
+            idx = int(m.group(1)) if m else None
+            if idx is None and self.data:  # a named column: its position finds the same English name
+                try:
+                    idx = list(self.data.header(path[1], path[2])).index(rest[0])
+                except (ValueError, KeyError, TypeError):
+                    idx = None
+            if idx is not None and path[1] == "weapon_param.bin":
                 en = {"INFIGHT": C.INFIGHT_EN, "SLASH": C.SLASH_EN, "STRIKE": C.STRIKE_EN}.get(path[2], {})
-                if int(m.group(1)) in en:
-                    return f"{en[int(m.group(1))]} ({rest[0]})"
+                if idx in en:
+                    return f"{en[idx]} ({rest[0]})"
             return self.col(rest[0])
         return "/".join(rest) or "(whole entry)"
 
     def value(self, path, v):
         if v is K.MISSING:
+            if path[0] == "tableEdits":
+                g = self.table_cell(path)
+                if g is not None:
+                    return f"game: {g}"
             return "(not set)"
         t = self.tune
         if path[0] == "skillTuning" and path[-1] == "effects" and isinstance(v, list) and t:
