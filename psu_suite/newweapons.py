@@ -228,6 +228,9 @@ def wanted(ev, report=None):
     focus2 = {a: b for a, b in (ev.get("focus2") or {}).items() if not a.startswith("_")}
     if focus2:  # 2nd-stage focus pairs "<base> <partner>"; the stub DLL hooks the exe's pair function with them
         out[f"{G.OVERRIDE}/pmu/focus2.txt"] = "".join(f"{a} {b}\n" for a, b in focus2.items()).encode("ascii")
+    alias = ik_aliases(ev)
+    if alias:  # new suits on a pipe-IK donor (the Gouf's hoses): the stub DLL runs their IK as the donor's
+        out[f"{G.OVERRIDE}/pmu/ik_alias.txt"] = "".join(f"{a} {b}\n" for a, b in alias).encode("ascii")
     shortcuts = [e for e in ev.get("lobbyShortcuts") or [] if not e.startswith("_")]
     boost = int((ev.get("progression") or {}).get("hangarBoostMax", 9))
     if shortcuts or boost > 9:  # UI archives: the lobby menu's Facilities item, the hangar's boost limits (uiscript)
@@ -341,6 +344,24 @@ def wanted(ev, report=None):
         except AssertionError:  # no room even after de-duplicating (langfile.compact_pool)
             skipped.append(lang)
     return out, skipped
+
+
+def ik_aliases(ev):
+    """[(new suit, donor)] for the stub DLL's pipe IK (pmu/ik_alias.txt). The exe switches IK hoses on (the Gouf's
+    ik_gfm_00_00/01 between Pipe_start_* and Pipe_end_*) only for a hard-coded list of unit codes, so a new suit
+    hangs its donor's hoses still. Every new suit that keeps IK helpers (ik_ weapons; a suit with no equip of its
+    own keeps the donor's) is listed with its donor; a donor that has no pipe IK changes nothing."""
+    out = []
+    lv1 = {u["code"]: u for u in ev.get("units", []) if u.get("level", 1) == 1}
+    for nu in ev.get("newUnits", []):
+        code, donor = nu.get("code", ""), nu.get("from", "")
+        if code.startswith("_") or len(code) != 6 or len(donor) != 6:
+            continue
+        equip = (lv1.get(code) or {}).get("equip") or {}
+        allw = equip.get("all")
+        if allw is None or any(str(w[0] if isinstance(w, list) else w).startswith("ik_") for w in allw):
+            out.append((code, donor))
+    return out
 
 
 def deliver(ev):

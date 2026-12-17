@@ -185,3 +185,22 @@ class Files(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaintRegions(unittest.TestCase):
+    def test_lost_regions(self):
+        from psu import textures as T
+        donor = {"00": {0: 500.0, 3: 200.0}, "01": {9: 100.0, 7: 300.0}}
+        new = {"00": {0: 500.0, 3: 200.0, 12: 90.0}, "01": {7: 300.0}}
+        self.assertEqual(T.lost_regions(donor, new), ([9], [12]))
+        self.assertEqual(T.lost_regions(donor, donor), ([], []))
+
+
+class IkAliases(unittest.TestCase):
+    def test_new_suits_with_ik_helpers(self):
+        from psu_suite import newweapons as W
+        ev = {"newUnits": [{"code": "gfe_00", "from": "gfm_00"}, {"code": "sdg_00", "from": "zk2_00"},
+                           {"code": "abc_00", "from": "gfm_00"}],
+              "units": [{"code": "gfe_00", "level": 1, "equip": {"all": [["we_zk2_00_00", 0, ""], ["ik_gfm_00_00", 0, ""]]}},
+                        {"code": "sdg_00", "level": 1, "equip": {"all": [["we_sdg_90_00", 0, ""]]}}]}
+        self.assertEqual(W.ik_aliases(ev), [("gfe_00", "gfm_00"), ("abc_00", "gfm_00")])

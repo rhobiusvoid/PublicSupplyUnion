@@ -167,3 +167,66 @@ def far_atlas(tx, near_sets, cell=64):
         return np.column_stack([(x * cell + pad + u * (cell - 2 * pad)) / W,
                                 (y * cell + pad + v * (cell - 2 * pad)) / H])
     return out, uv_map
+
+
+# ---------------------------------------------------------------- paint regions in use
+class MemoryFiles:
+    """{game path: bytes} that Textures / Model can read like the game's archive (a package's files, a folder)."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def __contains__(self, path):
+        return path in self.files
+
+    def read_stock(self, path):
+        return self.files[path]
+
+
+def region_use(tx, lod=0, per_tri=6):
+    """{set: {paint region: weight}} - how much of each paint region (chg_n2 alpha >> 4) the parts of one detail level
+    cover, sampled at points inside every triangle (weighted by its UV area). A region a suit's parts never cover
+    does nothing when a player paints it."""
+    m = tx.model
+    rng = np.random.default_rng(0)
+    bary = rng.dirichlet((1.0, 1.0, 1.0), per_tri)  # the same sample points in every triangle
+    imgs, out = {}, {}
+    for sm in m.submeshes:
+        if sm.mesh is None or not sm.tri_count or m.meshes[sm.mesh].lod != lod:
+            continue
+        s = tx.set_of_material(sm.material)
+        if s is None:
+            continue
+        if s not in imgs:
+            imgs[s] = tx.get(s, "chg_n2")
+        chg = imgs[s]
+        if chg is None:
+            continue
+        h, w = chg.shape[:2]
+        g = m.geometry(sm)
+        tri = np.mod(g["uvs"], 1.0)[g["triangles"]]  # T x 3 x 2
+        e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+        area = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) * 0.5 * w * h
+        pts = np.einsum("kj,tjc->tkc", bary, tri)  # T x per_tri x 2
+        x = np.clip((pts[..., 0] * w).astype(int), 0, w - 1)
+        y = np.clip((pts[..., 1] * h).astype(int), 0, h - 1)
+        reg = chg[y, x, 3] >> 4
+        wt = np.repeat(area[:, None] / per_tri, per_tri, 1)
+        d = out.setdefault(s, {})
+        for r in np.unique(reg):
+            d[int(r)] = d.get(int(r), 0.0) + float(wt[reg == r].sum())
+    return out
+
+
+def lost_regions(donor_use, new_use, min_share=0.002):
+    """Paint regions the donor's parts cover and the new parts don't (painting them would do nothing), and regions
+    only the new parts use. -> (lost, gained) sorted lists of region numbers, over all sets."""
+    def total(use):
+        t = {}
+        for d in use.values():
+            for r, v in d.items():
+                t[r] = t.get(r, 0.0) + v
+        s = sum(t.values()) or 1.0
+        return {r: v / s for r, v in t.items() if v / s >= min_share}
+    a, b = total(donor_use), total(new_use)
+    return sorted(set(a) - set(b)), sorted(set(b) - set(a))

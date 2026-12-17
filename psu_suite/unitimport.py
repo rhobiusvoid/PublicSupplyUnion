@@ -40,6 +40,68 @@ def taken_models(ev, data):
     return out | {(u.get("look") or {}).get("ユニットモデル") for u in ev.get("newUnits", [])}
 
 
+def _resize(img, shape):
+    """nearest-neighbour resize of an image to shape[:2] (texture sizes can differ between donor and package)"""
+    if img.shape[:2] == shape[:2]:
+        return img
+    import numpy as np
+    ys = (np.arange(shape[0]) * img.shape[0] // shape[0])
+    xs = (np.arange(shape[1]) * img.shape[1] // shape[1])
+    return img[ys][:, xs]
+
+
+def look_checks(p, u, nu, donor, model, files, data):
+    """What the importer works out from the package's model and textures (added to nu and p.notes):
+    - the default paint colours, when the colour maps changed and the package brings no palette: each paint region's
+      donor colour moved by how much the colour map changed there (unitpackage.palette_from_textures);
+    - paint regions the donor's parts use that no part of the new suit covers (painting them would do nothing),
+      e.g. a part whose texture was copied from another suit brings that suit's region numbers."""
+    from psu import textures as T
+    from psu.containers import cpk, fpk
+    pack = f"color_change/bfcc/unit/{model}_bfcc.fpk"
+    if f"unit/ms/{model}/{model}_Mdl.bin" not in files or pack not in files:
+        return
+    try:
+        h = data.header("unit_view_param.bin", "UNIQUE")
+        row = data.rows("unit_view_param.bin", "UNIQUE")[[r[0] for r in data.rows("unit_param.bin", "UNIQUE")].index(donor)]
+        dmodel = row[h.index("ユニットモデル")]
+        game = cpk.game()
+        dtx = T.Textures(game, dmodel)
+        ntx = T.Textures(T.MemoryFiles(files), model)
+    except Exception as err:  # no game files here (or an odd donor): the import still works, without these checks
+        p.notes.append(f"Paint checks skipped ({err})")
+        return
+    try:
+        lost, _ = T.lost_regions(T.region_use(dtx), T.region_use(ntx))
+        if lost:
+            it = "them" if len(lost) > 1 else "it"
+            p.notes.append(f"⚑ Paint region{'s' if len(lost) > 1 else ''} {', '.join(map(str, lost))}: the donor "
+                           f"suit ({donor}) paints {it} on its parts, but no part of this suit has {it}, so painting "
+                           f"{it} in game changes nothing. Usually a part whose texture came from another "
+                           "suit brought that suit's region numbers: fix the part's Paint regions texture (alpha = "
+                           "region x 16) in Blender and export again.")
+    except Exception as err:
+        p.notes.append(f"Paint region check skipped ({err})")
+    if u.get("palette"):
+        return
+    try:
+        pal = fpk.read(game.read_stock("color_change/palt/unit/unit_defcol.fpk")).get(f"{donor}_palt.bin")
+        sets = [s for s in dtx.lod_sets().get(0, []) if s in ntx.sets()]  # full detail (the far set is an atlas)
+        trip = []
+        for s in sets:
+            chg, old, new = dtx.get(s, "chg_n2"), dtx.get(s, "col"), ntx.get(s, "col")
+            if chg is not None and old is not None and new is not None:
+                trip.append((chg, old, _resize(new, old.shape)))
+        palette = UP.palette_from_textures(pal, trip) if pal and trip else {}
+    except Exception as err:
+        p.notes.append(f"Default paint colours not worked out ({err}): the donor's are used")
+        return
+    if palette:
+        nu["palette"] = palette
+        p.notes.append("Default paint colours worked out from the changed colour maps (regions "
+                       + ", ".join(sorted(palette["colors"], key=int)) + ")")
+
+
 def plan(pkg, files, ev, data=None):
     """-> Plan; raises package.PackageError when the package can't go in (taken code, unknown weapon...)"""
     UP.check_unit(pkg, list(files))
@@ -73,6 +135,8 @@ def plan(pkg, files, ev, data=None):
         look["ユニットアニメ"] = u["bank"]
     if look:
         nu["look"] = look
+    if model:
+        look_checks(p, u, nu, donor, model, files, data)
     # Unit Changes rows: stats per level, skills, and the loadout on Lv1
     lh = data.header("unit_param.bin", "LEVEL")
     skill_rows = {r[0]: i for i, r in enumerate(data.rows("skill_param.bin", "UNIQUE")) if isinstance(r[0], str)}
