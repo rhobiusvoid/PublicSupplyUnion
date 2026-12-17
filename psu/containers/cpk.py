@@ -174,18 +174,50 @@ def _crilayla(src):
 
 
 _MEM = {}
+CACHE_MAX = 512 << 20  # the disk cache keeps the most recently used decompressed blocks up to this size
+_pruned = set()
 
 
-def crilayla(src):
-    """Decompress a CRILAYLA block (cached in memory and on disk: the pure-Python decoder is slow)."""
+def prune_cache(d, cap=CACHE_MAX):
+    """Delete the least recently used files of a cache folder until it is under cap bytes (a read touches a file's
+    time, see cached_crilayla). Every Save makes new blocks, so without this the folder only grows (2 GB by 12-17).
+    -> (files deleted, bytes freed)"""
+    try:
+        ents = []
+        for e in os.scandir(d):
+            if e.is_file():
+                st = e.stat()
+                ents.append((st.st_mtime, st.st_size, e.path))
+    except OSError:
+        return 0, 0
+    total = sum(s for _, s, _ in ents)
+    gone = freed = 0
+    for _, s, p in sorted(ents):
+        if total <= cap:
+            break
+        try:
+            os.remove(p)
+        except OSError:
+            continue
+        total -= s
+        freed += s
+        gone += 1
+    return gone, freed
+
+
+def cached_crilayla(src, d, cap=CACHE_MAX):
+    """A CRILAYLA block through the disk cache folder d (most recently used kept, up to cap bytes)."""
     k = hashlib.blake2b(bytes(src), digest_size=16).hexdigest()
     if k in _MEM:
         return _MEM[k]
-    d = os.path.join(config.cache_dir(), "crilayla")
     p = os.path.join(d, k)
     try:
         with open(p, "rb") as f:
             out = f.read()
+        try:
+            os.utime(p)  # used now: keep it over older blocks
+        except OSError:
+            pass
     except OSError:
         out = _crilayla(src)
         try:
@@ -195,8 +227,16 @@ def crilayla(src):
             os.replace(p + ".tmp", p)
         except OSError:
             pass
+        if d not in _pruned:  # once per run, after the first new block
+            _pruned.add(d)
+            prune_cache(d, cap)
     _MEM[k] = out
     return out
+
+
+def crilayla(src):
+    """Decompress a CRILAYLA block (cached in memory and on disk: the pure-Python decoder is slow)."""
+    return cached_crilayla(src, os.path.join(config.cache_dir(), "crilayla"))
 
 
 # ---------------------------------------------------------------- the installed game

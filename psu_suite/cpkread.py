@@ -64,27 +64,10 @@ _MEM = {}
 
 
 def crilayla(src):
-    """Decompress a CRILAYLA block, cached in memory and in tools/.cache (pure-Python decompression is slow; the same
-    game files come back on every launch). Delete tools/.cache to clear it."""
-    import hashlib
-    k = hashlib.blake2b(bytes(src), digest_size=16).hexdigest()
-    if k in _MEM:
-        return _MEM[k]
-    p = os.path.join(_CACHE, k)
-    try:
-        with open(p, "rb") as f:
-            out = f.read()
-    except OSError:
-        out = _crilayla(src)
-        try:
-            os.makedirs(_CACHE, exist_ok=True)
-            with open(p + ".tmp", "wb") as f:
-                f.write(out)
-            os.replace(p + ".tmp", p)
-        except OSError:
-            pass
-    _MEM[k] = out
-    return out
+    """Decompress a CRILAYLA block, cached in memory and in the suite_crilayla cache folder (pure-Python decompression
+    is slow; the same game files come back on every launch). Least recently used blocks go past 256 MB."""
+    from psu.containers.cpk import cached_crilayla
+    return cached_crilayla(src, _CACHE, cap=256 << 20)
 
 
 def _crilayla(src):
