@@ -780,7 +780,9 @@ def apply_weapon_rows(cpk, spec, get_file, cpk_replace):
                   of its own for that number first gets one, a copy of the row it used (the default for its motion
                   bank), so the change stays on that suit; the row is still shared by that suit's other weapons with
                   the same number (new weapons have their own number). "default" = the default row itself, used by
-                  every suit without its own row.
+                  every suit without its own row. {"from": "<suit code>"} in a suit's cells: its new row is a copy of
+                  that suit's row instead (a melee number with only per-suit rows and no default, e.g. the Heavygun
+                  family's shield bash 308, has no row another suit could use; 2026-12-17).
     Applied after newUnits, newWeapons and weaponTuning (which may change a weapon's melee number), before
     tableEdits."""
     wp = get_file(cpk, "weapon_param.bin")
@@ -825,9 +827,18 @@ def apply_weapon_rows(cpk, spec, get_file, cpk_replace):
                 if who not in ucodes:
                     raise ValueError(f"weaponRows {code}: no suit {who!r}")
                 ui = ucodes.index(who)
-                if banks is None:
-                    banks = unit_bank_hashes(cpk, get_file, ucodes)
-                at = infight_row(rows, pid, ui, banks.get(ui))
+                src = (cells or {}).get("from")
+                own = next((i for i, x in enumerate(rows) if x[0] == pid and x[1] == ui), None)
+                if src and own is None:
+                    if src not in ucodes:
+                        raise ValueError(f"weaponRows {code} melee {who}: from {src!r} is not a suit")
+                    at = next((i for i, x in enumerate(rows) if x[0] == pid and x[1] == ucodes.index(src)), None)
+                    if at is None:
+                        raise ValueError(f"weaponRows {code} melee {who}: {src} has no row of melee number {pid}")
+                else:
+                    if banks is None:
+                        banks = unit_bank_hashes(cpk, get_file, ucodes)
+                    at = infight_row(rows, pid, ui, banks.get(ui))
                 if at is None:
                     raise ValueError(f"weaponRows {code}: melee number {pid} has no row {who} could use")
                 if rows[at][1] != ui:  # its own row, a copy of the one it used
@@ -835,6 +846,7 @@ def apply_weapon_rows(cpk, spec, get_file, cpk_replace):
                     wp = set_numbers(wp, "INFIGHT", {len(rows): {1: ui, 2: fnv1("0")}})
                     at = len(rows)
             cells = dict(cells or {})
+            cells.pop("from", None)
             hits = cells.pop("hits", None)
             if cells:
                 wp = set_cells(wp, "INFIGHT", at, cells_for("INFIGHT", cells, f"weaponRows {code} melee {who}"))
