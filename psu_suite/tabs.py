@@ -774,6 +774,11 @@ class UnitsTab:
         self.cur = None
         self.equip_target = "main"
         self.equip_sel = {}
+        self.sel = set()        # list indices picked with Ctrl / Shift (cur is the one shown on the right)
+        self.anchor = None      # Shift-click range start
+        self.sort = 0           # SORTS index
+        self.add_code = None    # suit waiting in the "Add which levels" popup
+        self.add_pick = {}
 
     def units(self):
         return self.app.ev.setdefault("units", [])
@@ -796,18 +801,34 @@ class UnitsTab:
         N = self.app.N
         units = self.units()
         imgui.begin_child("##left", ImVec2(340, 0))
-        ws = U.search("##uq", "Search changed suits")
-        items = [(f"{N.unit(u['code'])} Lv{u.get('level', 1)}", i) for i, u in enumerate(units)
-                 if U.matches(ws, N.unit(u["code"]))]
-        self.cur = U.select_list("##ulist", items, self.cur, -imgui.get_frame_height_with_spacing() * 2.2)
+        ws = U.search("##uq", "Search changed suits", 200)
+        imgui.same_line()
+        imgui.set_next_item_width(-1)
+        ch, v = imgui.combo("##usort", self.sort, [lab for lab, _ in self.SORTS])
+        if ch:
+            self.sort = v
+        # other buttons (new suit, delete, carry) move cur or shrink the list: keep the selection valid and on cur
+        self.sel = {i for i in self.sel if i < len(units)}
+        if self.cur is not None and (self.cur >= len(units) or self.cur not in self.sel):
+            self.sel = {self.cur} if self.cur < len(units) else set()
+        order = self.sorted_indices(units)
+        order = [i for i in order if U.matches(ws, N.unit(units[i]["code"]))]
+        self.draw_unit_list(units, order, -imgui.get_frame_height_with_spacing() * 2.2)
         ch, v = U.pick("##add", "", self.unit_opts, 250)
         imgui.same_line()
         imgui.text("Add suit")
         if ch:
-            self.cur = self.add_levels(v)
-        if U.button("Remove", self.cur is not None and self.cur < len(units)):
-            name = N.unit(units[self.cur]["code"])
-            self.app.dlg.ask(f"Stop changing {name}?", lambda: (units.pop(self.cur), setattr(self, "cur", None)))
+            self.add_code = v
+            have = {u.get("level", 1) for u in units if u["code"] == v}
+            self.add_pick = {lv: lv not in have for lv in self.normal_levels(v)}
+            imgui.open_popup("##addlv")
+        self.draw_add_levels()
+        picked = sorted(i for i in (self.sel or ({self.cur} if self.cur is not None else set())) if i < len(units))
+        if U.button(f"Remove ({len(picked)})" if len(picked) > 1 else "Remove", bool(picked)):
+            names = ", ".join(f"{N.unit(units[i]['code']).split(' [')[0]} Lv{units[i].get('level', 1)}" for i in picked[:6])
+            more = f" and {len(picked) - 6} more" if len(picked) > 6 else ""
+            self.app.dlg.ask(f"Stop changing {names}{more}? Their changes are thrown out.",
+                             lambda: self.remove_entries(picked))
         imgui.same_line()
         if U.button("Make a new suit"):
             imgui.open_popup("##newsuit")
@@ -821,6 +842,123 @@ class UnitsTab:
         else:
             self.draw_unit(units[self.cur])
         imgui.end_child()
+
+    # list order: mobile armors and bosses (unit_param UNIQUE ユニットタイプ 2 with no MSタイプ, i.e. not General /
+    # Raid / Support) always first, then the chosen order. The events list itself keeps the order suits were added.
+    SORTS = [("Added: oldest first", "added"), ("Added: newest first", "added-"), ("Name: A-Z", "name"),
+             ("Name: Z-A", "name-"), ("Level", "level"), ("Cost: low to high", "cost"), ("Cost: high to low", "cost-")]
+
+    def is_ma(self, code):
+        N = self.app.N
+        try:
+            r = N.unique_table[N.row_of(code)]
+            h = N.unique_header
+            return r[h.index("ユニットタイプ")] == 2 and r[h.index("MSタイプ")] == 0
+        except (ValueError, IndexError):
+            return False
+
+    def entry_cost(self, u):
+        c = (u.get("level_cells") or {}).get("コスト")
+        if c is None:
+            row = self.game_row(u["code"], u.get("level", 1))
+            c = row[self.app.N.lh.index("コスト")] if row else 0
+        return c if isinstance(c, (int, float)) else 0
+
+    def sorted_indices(self, units):
+        N = self.app.N
+        key = self.SORTS[self.sort][1]
+        desc = key.endswith("-")
+        key = key.rstrip("-")
+
+        def k(i):
+            u = units[i]
+            name, lv = N.unit(u["code"]).lower(), u.get("level", 1)
+            return {"added": (i,), "name": (name, lv), "level": (lv, name),
+                    "cost": (self.entry_cost(u), name, lv)}[key]
+        idx = sorted(range(len(units)), key=k, reverse=desc)
+        if key == "name" and desc:  # Z-A by name, but each suit's levels still Lv1 upwards
+            idx = sorted(idx, key=lambda i: (N.unit(units[i]["code"]).lower(), -units[i].get("level", 1)), reverse=True)
+        return sorted(idx, key=lambda i: not self.is_ma(units[i]["code"]))  # stable: pinned group first
+
+    def draw_unit_list(self, units, order, height):
+        """The changed-suit list: click = show it, Ctrl+click = add / take out of the selection, Shift+click = the
+        range from the last click (as shown, in the current order). Up / Down move one entry."""
+        N = self.app.N
+        io = imgui.get_io()
+        imgui.begin_child("##ulist", ImVec2(0, height), imgui.ChildFlags_.borders)
+        if imgui.is_window_focused() and order and self.cur in order:
+            j = order.index(self.cur)
+            step = (imgui.is_key_pressed(imgui.Key.down_arrow) and j + 1 < len(order)) - \
+                   (imgui.is_key_pressed(imgui.Key.up_arrow) and j > 0)
+            if step:
+                self.cur = self.anchor = order[j + step]
+                self.sel = {self.cur}
+        ma_shown = False
+        for i in order:
+            u = units[i]
+            ma = self.is_ma(u["code"])
+            if not ma and ma_shown:
+                imgui.separator()
+                ma_shown = False
+            ma_shown = ma_shown or ma
+            lab = f"{N.unit(u['code'])} Lv{u.get('level', 1)}"
+            picked = i in self.sel or (not self.sel and i == self.cur)
+            if imgui.selectable(f"{lab}##ue{i}", picked)[0]:
+                if io.key_ctrl:
+                    self.sel = set(self.sel or ({self.cur} if self.cur is not None else set()))
+                    self.sel ^= {i}
+                    self.anchor = i
+                    self.cur = i if i in self.sel else (max(self.sel) if self.sel else None)
+                elif io.key_shift and self.anchor in order:
+                    a, b = sorted((order.index(self.anchor), order.index(i)))
+                    self.sel = set(order[a:b + 1])
+                    self.cur = i
+                else:
+                    self.sel, self.cur, self.anchor = {i}, i, i
+        imgui.end_child()
+
+    def remove_entries(self, picked):
+        units = self.units()
+        for i in sorted(picked, reverse=True):
+            if i < len(units):
+                units.pop(i)
+        self.sel, self.cur, self.anchor = set(), None, None
+
+    def draw_add_levels(self):
+        """Popup after picking a suit to add: tick the levels to put on the list (levels already there are shown
+        ticked and greyed)."""
+        N = self.app.N
+        if not imgui.begin_popup("##addlv"):
+            return
+        code = self.add_code
+        units = self.units()
+        have = {u.get("level", 1) for u in units if u["code"] == code}
+        imgui.text(f"Add {N.unit(code)}: which levels?")
+        for lv in sorted(self.add_pick):
+            if lv in have:
+                imgui.begin_disabled()
+                imgui.checkbox(f"Lv{lv} (already on the list)##al{lv}", True)
+                imgui.end_disabled()
+                continue
+            ch, v = imgui.checkbox(f"Lv{lv}##al{lv}", self.add_pick[lv])
+            if ch:
+                self.add_pick[lv] = v
+        new = [lv for lv, on in self.add_pick.items() if on and lv not in have]
+        if imgui.small_button("All"):
+            self.add_pick = {lv: True for lv in self.add_pick}
+        imgui.same_line()
+        if imgui.small_button("None"):
+            self.add_pick = {lv: False for lv in self.add_pick}
+        if U.button(f"Add {len(new)} level{'s' if len(new) != 1 else ''}", bool(new)):
+            for lv in sorted(new):
+                units.append({"code": code, "level": lv})
+            self.cur = next(i for i, u in enumerate(units) if u["code"] == code and u.get("level", 1) == min(new))
+            self.sel, self.anchor = {self.cur}, self.cur
+            imgui.close_current_popup()
+        imgui.same_line()
+        if imgui.button("Cancel"):
+            imgui.close_current_popup()
+        imgui.end_popup()
 
     def new_units(self):
         return self.app.ev.setdefault("newUnits", [])
