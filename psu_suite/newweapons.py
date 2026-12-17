@@ -233,9 +233,10 @@ def wanted(ev, report=None):
         out[f"{G.OVERRIDE}/pmu/ik_alias.txt"] = "".join(f"{a} {b}\n" for a, b in alias).encode("ascii")
     shortcuts = [e for e in ev.get("lobbyShortcuts") or [] if not e.startswith("_")]
     boost = int((ev.get("progression") or {}).get("hangarBoostMax", 9))
-    if shortcuts or boost > 9:  # UI archives: the lobby menu's Facilities item, the hangar's boost limits (uiscript)
-        from . import uiscript
-        out.update(uiscript.ui_packs(shortcuts, boost))
+    quick_groups = (ev.get("progression") or {}).get("quickGroups", True) is not False
+    if shortcuts or boost > 9 or not quick_groups:  # UI archives: the lobby menu's Facilities item, the hangar's
+        from . import uiscript                       # boost limits, no group sortie in Quick (uiscript)
+        out.update(uiscript.ui_packs(shortcuts, boost, quick_groups=quick_groups))
     if shortcuts:  # the stub DLL hooks the Facilities item with this file
         out[f"{G.OVERRIDE}/pmu/haro_facilities.txt"] = ("\n".join(shortcuts) + "\n").encode("ascii")
     if boost > 9:  # the stub DLL raises the exe's boost cap (rva 0x9aaac0) to this

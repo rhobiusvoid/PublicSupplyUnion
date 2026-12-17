@@ -98,3 +98,19 @@ class PooledStrings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoQuickGroups(unittest.TestCase):
+    """uiscript.no_quick_groups on a script shaped like the game's window0109.lua (no game files needed)"""
+
+    def test_group_check_becomes_false(self):
+        from psu_suite import uiscript as U
+        check = ('return ((PARAMETER("GETVALUE",matchTypeObject) == 1) and PARAMETER("GETVALUE",selModeIdObject,'
+                 'cursorIndex - 1) ~= 11 and not PARAMETER("GETVALUE",disableGroupListObject,cursorIndex - 1))')
+        src = ("local x = 1\r\nIsEnableGroup = function ()\r\n" + check + "\r\nend\r\nMain()\r\n").encode()
+        out = U.no_quick_groups(src)
+        self.assertIn(b"IsEnableGroup = function ()\r\nreturn false\r\nend\r\n", out)
+        self.assertNotIn(b"matchTypeObject", out)
+        self.assertEqual(len(out) % 16, 0)
+        with self.assertRaises(ValueError):  # another game version: refuse rather than ship a half-edited script
+            U.no_quick_groups(b"IsEnableGroup = function ()\r\nreturn true\r\nend\r\n")

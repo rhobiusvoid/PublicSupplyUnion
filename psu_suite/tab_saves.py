@@ -25,6 +25,8 @@ MS_BASE, MS_SIZE, MS_CAP = 0x244, 0x114, 3474
 WEAPONS, PARTS = 0xEA3AC, 0x106640
 REWARD_BOX, REWARD_REC, HISTORY = 0x19AAC0, 0x19AAC8, 0x19FF28
 HANGAR = 0x1D7628
+TUTORIAL_CLEARED, BAN_WARN = 0x1A1000, 0x1DE168
+SIM_SOLO, SIM_DUO, SIM_SLOT = 0x1DC028, 0x1DCF20, 0x750  # Battle Simulator records: index dword + pad, 2 slots each
 COSTS = ["Unlimited", "200", "300", "400", "500", "600", "700", "250", "350", "450", "550", "650", "750"]
 RULES = ["Basic", "ACE", "(hidden)", "Target Shuffling", "Simple", "Mix Up", "Brawl", "Duel", "Situation"]
 MODES = ["Quick", "Rated", "Ranked", "Clan", "Custom"]
@@ -53,7 +55,7 @@ PILOT = [("Total EXP (sets the rank)", 0xA0, "<I", "The client computes the rank
          ("Total days logged in", 0x18, "<I", ""), ("Successive days", 0x1C, "<I", ""),
          ("Friendly-fire penalty points", 0x1D9CD4, "<I", "The game's own team-damage penalty count (report key ff_penalty)"),
          ("Premium pilot stage", 0x1CE500, "<I", "Report key premium_stage"),
-         ("Commendation points (good_end_pt)", 0x1D4, "<I", "The game reports it as good_end_pt; meaning not confirmed")]
+         ("Matches played to the end (good_end_pt)", 0x1D4, "<I", "Report key good_end_pt: likely matches finished without quitting (owner's reading, not confirmed)")]
 TOTALS = [("Total DP acquired", 0x94, "<I"), ("Total sorties", 0xA4, "<I"), ("Total wins (probably)", 0xA8, "<I"),
           ("Times praised", 0x100, "<I"), ("Total free tokens received", 0xF0, "<I"), ("Total paid tokens received", 0xF8, "<I"),
           ("Total RT acquired", 0x108, "<I"), ("Gacha draws", 0x128, "<I"), ("EX Coins acquired", 0x1F4, "<I"),
@@ -176,7 +178,8 @@ class SavesTab:
         if imgui.begin_tab_bar("##st"):
             for name, fn in (("Wallet & pilot", self.draw_wallet), ("Mobile suits", self.draw_ms),
                              ("Weapons & parts", self.draw_owned), ("Hangar & facility", self.draw_hangar),
-                             ("Record & totals", self.draw_totals), ("Reward box", self.draw_box),
+                             ("Record & totals", self.draw_totals), ("Progress & flags", self.draw_progress),
+                             ("Reward box", self.draw_box),
                              ("Chat & lists", self.draw_lists), ("Raw", self.draw_raw)):
                 if imgui.begin_tab_item(name)[0]:
                     imgui.begin_child("##tab", ImVec2(0, 0))
@@ -429,6 +432,48 @@ class SavesTab:
             for mp, c in rows:
                 U.row_cells(f"{names.get(mp, mp)} [{mp}]", c)
             imgui.end_table()
+
+    def draw_progress(self):
+        """Fields named by the exe's routine report and login sync (mapped 2026-12-17; game memory = save + 0x30)."""
+        d = self.save.data
+        imgui.separator_text("Tutorial")
+        if U.form("tut", 300):
+            for lab, o, h in (("Tutorial battle id", 0x1A0FF0, "login sync key inGame"),
+                              ("Tutorial menu id", 0x1A0FF4, "login sync key outGame"),
+                              ("Tutorial step", 0x1A0FF8, "login sync key step"),
+                              ("Tutorial achievements (bits)", 0x1A0FFC, "login sync key ach")):
+                self.num_field(lab, o, "<I", h)
+            imgui.end_table()
+        flags = d[TUTORIAL_CLEARED:TUTORIAL_CLEARED + 40]
+        imgui.text(f"Tutorial cleared flags (report key tuto_clr): {sum(1 for x in flags if x)} of 40 set")
+        imgui.same_line()
+        if imgui.small_button("Set all##tutclr"):
+            d[TUTORIAL_CLEARED:TUTORIAL_CLEARED + 40] = b"" * 40
+        imgui.same_line()
+        if imgui.small_button("Clear all##tutclr"):
+            d[TUTORIAL_CLEARED:TUTORIAL_CLEARED + 40] = bytes(40)
+        imgui.separator_text("Other")
+        if U.form("prog", 300):
+            self.num_field("Selected operator voice", 0x1DDEA0, "<I", "report key voice_select")
+            for i in range(4):
+                self.num_field(f"Clan token counter {i + 1}", 0x1CE7D4 + 4 * i, "<I", "routine report, clan token keys")
+            imgui.end_table()
+        imgui.text(f"Ban warning date: {date_at(d, BAN_WARN)}")
+        imgui.same_line()
+        if U.button("Clear##banwarn", any(d[BAN_WARN:BAN_WARN + 8])):
+            d[BAN_WARN:BAN_WARN + 8] = bytes(8)
+        imgui.separator_text("Battle Simulator records")
+        U.note("Each keeps this ranking period's and the last one's (period id = the schedule's event id). The record "
+               "layout inside is not decoded; Clear empties one period so the player starts it over.")
+        for name, base in (("Solo", SIM_SOLO), ("2-person", SIM_DUO)):
+            for k in range(2):
+                o = base + 8 + SIM_SLOT * k
+                pid = self.get(o, "<I")
+                used = sum(1 for i in range(4, SIM_SLOT, 4) if struct.unpack_from("<I", d, o + i)[0])
+                imgui.bullet_text(f"{name}, slot {k + 1}: period {pid or '-'}, {used} fields set")
+                imgui.same_line()
+                if U.button(f"Clear##sim{base:x}{k}", bool(pid or used)):
+                    d[o:o + SIM_SLOT] = bytes(SIM_SLOT)
 
     def draw_box(self):
         N, d = self.app.N, self.save.data

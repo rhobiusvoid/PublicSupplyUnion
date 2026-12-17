@@ -302,17 +302,38 @@ def hangar_screen(src, boost_max):
     return pad_json(dump_screen(j))
 
 
-def ui_packs(entries, boost_max=STOCK_BOOST_MAX, idx=None):
-    """{game path: bytes} for the UI archives: the lobby menu's Facilities item (menu_lua / menu_screen) and the
-    hangar's boost limits (hangar_screen); only what is asked for."""
+# ---------------------------------------------------------------- Sortie Counter: no group sortie in Quick Match
+# The Sortie Counter's mode list (screen 1047, window0109.lua) offers "with friends" (Left: PRIVATESELECT, a private
+# room the group fills and then matchmakes from, "Group Matchmake") only where IsEnableGroup() is true: match type 1
+# (Quick), mode not 11, the slot's DISABLE_GROUP_LIST off. Rated never offers it (match type 2). no_quick_groups makes
+# Quick the same. Found 2026-12-17; the details screen's "Invite Friend" line is only a label (SMPRM_BASE col 2).
+GROUP_WINDOW = "window0109.lua"
+
+
+def no_quick_groups(src):
+    """window0109.lua whose IsEnableGroup() is always false: no private / group sortie from the mode list."""
+    t = src.decode("utf-8").replace("\r\n", "\n")
+    t = _sub(t, 'return ((PARAMETER("GETVALUE",matchTypeObject) == 1) and PARAMETER("GETVALUE",selModeIdObject,'
+                'cursorIndex - 1) ~= 11 and not PARAMETER("GETVALUE",disableGroupListObject,cursorIndex - 1))',
+             'return false')
+    return pad_lua(t.replace("\n", "\r\n").encode("utf-8"))
+
+
+def ui_packs(entries, boost_max=STOCK_BOOST_MAX, idx=None, quick_groups=True):
+    """{game path: bytes} for the UI archives: the lobby menu's Facilities item (menu_lua / menu_screen), the
+    hangar's boost limits (hangar_screen) and, with quick_groups False, no group sortie in Quick (no_quick_groups);
+    only what is asked for."""
     bad = [e for e in entries if e not in FACILITIES]
     if bad:
         raise ValueError(f"lobbyShortcuts: unknown facilities {bad}; known: {', '.join(FACILITIES)}")
     out = {}
-    if entries:
+    if entries or not quick_groups:
         lua = read_pack(LUA_PACK, idx)
-        name = f"window{MENU_WINDOW[-4:]}.lua"
-        lua[name] = encrypt(menu_lua(decrypt(lua[name]), entries))
+        if entries:
+            name = f"window{MENU_WINDOW[-4:]}.lua"
+            lua[name] = encrypt(menu_lua(decrypt(lua[name]), entries))
+        if not quick_groups:
+            lua[GROUP_WINDOW] = encrypt(no_quick_groups(decrypt(lua[GROUP_WINDOW])))
         out[f"{G.OVERRIDE}/{LUA_PACK}"] = write_pack(lua)
     if entries or boost_max > STOCK_BOOST_MAX:
         scr = read_pack(JSON_PACK, idx)

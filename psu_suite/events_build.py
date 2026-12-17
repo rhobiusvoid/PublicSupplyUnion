@@ -480,7 +480,8 @@ def apply(cpk, ev, get_file, cpk_replace):
 
 
 PROGRESSION_STOCK = {"paintFromRank": 3, "hangarHours": 70, "engineersLv5Only": False, "engineerGoalPercent": 100,
-                     "quitPenalty": True, "hangarBoostMax": 9, "clothesEverywhere": False, "badgesEasy": False}
+                     "quitPenalty": True, "hangarBoostMax": 9, "clothesEverywhere": False, "badgesEasy": False,
+                     "quickGroups": True}
 HANGAR_TABLES = ("HNG_ABI_01", "HNG_ABI_02", "HNG_ABI_03")
 ENGINEER_GOAL_TABLES = tuple(f"EXP_DEVSUB{i:02d}" for i in range(1, 9))
 BADGE_TABLES = tuple(f"BDG_{c:02d}_{cost}" for c in range(3) for cost in range(100, 751, 50))
@@ -500,6 +501,9 @@ def apply_progression(cpk, pr, get_file, cpk_replace):
       hangarBoostMax       the most boost steps (each one more round of tickets) one enhancement can take; stock 9.
                            Not in the data: the launcher delivers the hangar screens' limits and pmu/hangar_boost.txt
                            for the stub DLL (newweapons.deliver, uiscript.hangar_screen).
+      quickGroups          off: no group sortie in Quick Match, like Rated. Not in the data: the launcher delivers the
+                           Sortie Counter's mode list script with its "with friends" (private room / Group Matchmake)
+                           check always false (uiscript.no_quick_groups, window0109.lua).
       clothesEverywhere    every avatar outfit and accessory usable in ground and space battles: avatar_body_param2
                            BODYPRM flag and avatar_accessories_param UNIQUE flag get bits 1 (ground battle: combat
                            suits) and 2 (space battle: normal suits); T-shirts and event accessories have neither.

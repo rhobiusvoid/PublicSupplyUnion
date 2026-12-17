@@ -579,6 +579,12 @@ class CampaignsTab:
                 pr["quitPenalty"], changed = v, True
             imgui.same_line()
             imgui.text_disabled("off = no retire points, sortie bans or reward cuts in the game (system_param BR_ENABLE)")
+            U.row("Group sortie in Quick Match")
+            ch, v = imgui.checkbox("##pr_qgroups", bool(pr["quickGroups"]))
+            if ch:
+                pr["quickGroups"], changed = v, True
+            imgui.same_line()
+            imgui.text_disabled("off = Quick is solo like Rated: no \"with friends\" at the Sortie Counter (menu script via the launcher)")
             imgui.end_table()
         if changed:
             ev["progression"] = pr
