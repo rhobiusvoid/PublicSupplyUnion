@@ -147,3 +147,26 @@ class ShieldBash(unittest.TestCase):
         E.make_shield_bash(ev, "sh_x_00_00", "x_00", "sh_hvg_00_00", "hvg_00", "sh_x_90_00", "B",
                            [["wg_x_00_00", 0, ""], ["at_all_00_00", 0, ""], ["at_all_04_00", 0, ""]])
         self.assertEqual([e[0] for e in ev["units"][0]["equip"]["all"]], ["wg_x_00_00", "sh_x_90_00", "at_all_00_00", "at_all_04_00"])
+
+
+class InfightOrder(unittest.TestCase):
+    def test_suit_rows_stay_above_the_generic_default(self):
+        """2026-12-17: a new suit's row after its number's generic default row became every other suit's swing"""
+        from psu_suite import events_build as E, suite_data
+        try:
+            wp = suite_data.PatchData().bin("weapon_param.bin")  # the server's captured data patch
+        except (OSError, ValueError, KeyError) as e:
+            raise unittest.SkipTest(f"no data patch: {e}")
+        rows = E.table_rows(wp, "INFIGHT")
+        h0 = E.fnv1("0")
+        src = next(i for i, r in enumerate(rows) if r[0] == 1 and r[1] != 0)
+        b = E.set_rows(wp, "INFIGHT", len(rows) + 1, template_row=src)
+        b = E.set_numbers(b, "INFIGHT", {len(rows): {1: 768}})
+        out = E.table_rows(E.sort_infight(b), "INFIGHT")
+        ones = [r for r in out if r[0] == 1]
+        self.assertEqual((ones[-1][1], ones[-1][2]), (0, h0))
+        self.assertIn(768, [r[1] for r in ones])
+        for no in {r[0] for r in out}:  # every number: no suit row after its generic default
+            grp = [r for r in out if r[0] == no]
+            d = [i for i, r in enumerate(grp) if r[1] == 0 and r[2] == h0]
+            self.assertTrue(not d or all(r[1] == 0 for r in grp[d[-1]:]), no)

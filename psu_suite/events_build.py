@@ -648,13 +648,18 @@ def sort_infight(b):
     """weapon_param INFIGHT rows in 格闘番号 order (stable). The game's melee-motion lookup (exe 0x140a0f780) walks
     the table from the top and stops at the first row with a higher number, so a row appended at the end (a new
     suit's) is never reached: the swing silently uses another suit's row for that number (the last one before
-    the stop; for 13 the generic unit-0 row). The game's own table is sorted."""
+    the stop; for 13 the generic unit-0 row). The game's own table is sorted.
+    Within a number the generic default row (unit 0, tag fnv1("0")) goes last, as in every group of the game's table:
+    a suit without a row of its own gets the last row the walk passed, so a suit row placed after the default (a new
+    suit's) became every other suit's swing (2026-12-17: the base beam saber took the Gouf Early Type's / Scopedog's
+    downswing hitbox and hit a second time; 15 rows in 8 numbers were out of place)."""
     from . import rotation as R
     _, ds, hdr = _parse(b)
     d = {x["name"]: x for x in ds}["INFIGHT"]
     rows = csvb.rows(b, hdr, d)
     raw = [b[d["dataoff"] + i * d["stride"]:d["dataoff"] + (i + 1) * d["stride"]] for i in range(d["rows"])]
-    order = sorted(range(len(raw)), key=lambda i: rows[i][0])
+    h0 = fnv1("0")
+    order = sorted(range(len(raw)), key=lambda i: (rows[i][0], rows[i][1] == 0 and rows[i][2] == h0))
     if order == list(range(len(raw))):
         return b
     return R.csvb_replace(b, {"INFIGHT": [raw[i] for i in order]})
