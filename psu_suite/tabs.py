@@ -1456,7 +1456,9 @@ class UnitsTab:
                "have its button taken by another weapon even though the loadout screen lists it.")
         imgui.columns(3, "##eqcols", True)
         for key, title in (("main", "Main weapons"), ("melee", "Melee weapons"), ("all", "Loadout slots")):
-            imgui.text(f"{title} ({len(cur[key])}/{limits[key]})")
+            # the title picks the list too: an empty list (a new suit's) has no entry to click
+            if imgui.radio_button(f"{title} ({len(cur[key])}/{limits[key]})##eqt{key}", self.equip_target == key):
+                self.equip_target = key
             imgui.begin_child(f"##eq{key}", ImVec2(0, 300), imgui.ChildFlags_.borders)
             for i, e in enumerate(cur[key]):
                 lab = f"{N.weapon(e[0])}  (unlock {e[1]})" + (f"  + {N.weapon(e[2])}" if key == "all" and e[2] else "")
