@@ -124,8 +124,11 @@ def export_suit(rig, folder, new_model=None, unit_code=None, report=print, middl
         mats = {s.material.name for s in ob.material_slots if s.material}
         target = [sm for sm in sorted(lod0, key=lambda x: -x.vert_count) if mat_of[sm.index] in mats]
         if not target:
-            warnings.append(f"{ob.name}: its material is not one of {source}'s texture sets, so it was left out "
-                            "(parts with another suit's textures are not supported yet)")
+            own = ", ".join(sorted({m.split(":", 1)[1] for m in mat_of.values()})) or "none"
+            warnings.append(f"{ob.name}: LEFT OUT - its material ({', '.join(sorted(mats)) or 'none'}) belongs to "
+                            f"another suit, and a part can only use {source}'s own texture sets ({own}). Give it one "
+                            f"of those materials and lay its UVs on a matching spot of that texture (or paint the "
+                            f"look into a free spot of the colour map), then export again.")
             continue
         by_sub.setdefault(target[0].index, []).append(ob)
     changed, changed_subs = 0, set()
