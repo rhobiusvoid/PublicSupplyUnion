@@ -1197,7 +1197,9 @@ class UnitsTab:
 
     def draw_stats(self, u, row, lc):
         N = self.app.N
-        if U.begin_table("##stats", 3, 0, flags=imgui.TableFlags_.sizing_fixed_fit):
+        # sized to its rows: a table that fills the panel hides Turning and Terrain below it
+        rows_h = (len(UNIT_STATS) + 1) * imgui.get_frame_height_with_spacing() + 8
+        if U.begin_table("##stats", 3, rows_h, flags=imgui.TableFlags_.sizing_fixed_fit):
             U.columns(("Field", 220), ("In game", 110), ("New", 130))
             for k in UNIT_STATS:
                 imgui.table_next_row()
@@ -1229,7 +1231,8 @@ class UnitsTab:
             return
         uc = u.get("unique_cells", {})  # created only when a value is typed (looking changes nothing)
         imgui.separator_text("Turning")
-        if U.begin_table("##turn", 5, 0, flags=imgui.TableFlags_.sizing_fixed_fit):
+        if U.begin_table("##turn", 5, (len(self.TURNING) + 1) * imgui.get_frame_height_with_spacing() + 8,
+                         flags=imgui.TableFlags_.sizing_fixed_fit):
             U.columns(("Turning", 150), ("In game", 110), ("180 deg turn", 110), ("New (in-game stat)", 140), ("Raw value", 90))
             for col, label in self.TURNING:
                 if col not in N.unique_header:
