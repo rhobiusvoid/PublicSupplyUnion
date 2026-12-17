@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-17)
 
+- Add-on: **Suit details (PMU package)** panel. A new suit's name, description, levels, stats and skills per level
+  and weapons, filled in a form instead of by hand: **Start from <donor>** copies the donor's values, skills and
+  weapons are picked by name from the server's data, **Check details** checks them the way the server owner's import
+  will, and **Make PMU package** writes them into the package (and unit.json). Guide: docs/PACKAGES.md.
+  Library: psu/unitdetails.py (the lists, a donor's values, the checks).
+- Packages leave the export's own reports (export_report.txt, psu_check.txt) out without a warning.
+- Exporter: a part left out for using another suit's textures says which materials it may use and what to do.
+- Textures panel: the far-set note is no longer cut off.
+- Suite import of a unit package: works out the default paint colours from the changed colour maps when the package
+  has none, and flags paint regions the donor paints that no part of the new suit has. Save writes the list of new
+  suits that keep their donor's IK pipes (the server makes those pipes move).
+- Suite: Lv2+ no longer gets +1 on every skill when levels are filled; dropdowns list every option (arrow keys,
+  Enter, open on the current value); Save refuses when events.json changed on disk since it was loaded.
+- Decompression caches keep the most recently used blocks only (crilayla 512 MB, suite 256 MB).
 - Suite, import packages (.pmupkg): "Import package..." reviews a balance package change by change (started from /
   yours now / theirs, conflicts unticked, unnamed fields marked, shared skills show who carries them) and applies only
   what is ticked; "Export package..." writes your balance changes as one. The format is psu/package.py.

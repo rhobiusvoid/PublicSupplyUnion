@@ -183,10 +183,6 @@ class Files(unittest.TestCase):
                 K.read_bytes(data)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PaintRegions(unittest.TestCase):
     def test_lost_regions(self):
         from psu import textures as T
@@ -204,3 +200,62 @@ class IkAliases(unittest.TestCase):
               "units": [{"code": "gfe_00", "level": 1, "equip": {"all": [["we_zk2_00_00", 0, ""], ["ik_gfm_00_00", 0, ""]]}},
                         {"code": "sdg_00", "level": 1, "equip": {"all": [["we_sdg_90_00", 0, ""]]}}]}
         self.assertEqual(W.ik_aliases(ev), [("gfe_00", "gfm_00"), ("abc_00", "gfm_00")])
+
+
+class UnitDetails(unittest.TestCase):
+    """psu.unitdetails.Catalog.check on a hand-made catalogue (no game or server data needed)"""
+
+    def cat(self):
+        from psu import unitdetails as D
+        c = D.Catalog.__new__(D.Catalog)
+        c.units = ["-", "gfm_00"]
+        c.weapon_codes = [None, "we_gfm_00_00", "at_gfm_00_00", "sh_gfm_00_00", "ik_gfm_00_00", "at_all_05_00"]
+        c._weapon_set = {w for w in c.weapon_codes if w}
+        c._skill_set = {"msskill_01_01", "msskill_36_01"}
+
+        class Equip:
+            rows = [[1, 1, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0]]
+        c.equip = {"UNIQUE": Equip}
+        return c
+
+    def test_check(self):
+        c = self.cat()
+        good = {"from": "gfm_00", "levels": 2, "stats": {"1": {"hp": 12000, "ranged_boost": -5, "turn_speed": 60.0},
+                                                         "2": {"hp": 13000}},
+                "skills": {"1": ["msskill_01_01"], "2": ["msskill_01_01", "msskill_36_01"]},
+                "weapons": {"main": ["we_gfm_00_00"], "melee": ["at_gfm_00_00"]}}
+        self.assertEqual(c.check(good), [])
+        self.assertEqual(c.helpers("gfm_00"), ["sh_gfm_00_00", "ik_gfm_00_00", "at_all_05_00"])
+        bad = copy.deepcopy(good)
+        bad["stats"]["3"] = {"hp": 1}
+        bad["stats"]["1"]["hp"] = 0
+        bad["stats"]["1"]["luck"] = 3
+        bad["skills"]["1"] = ["msskill_zz_01"] * 17
+        bad["weapons"] = {"sub": ["we_nope_00"]}
+        probs = c.check(bad)
+        for text in ("Lv3", "HP must be above 0", "unknown stat 'luck'", "17 skills", "unknown skill 'msskill_zz_01'",
+                     "Unknown weapon 'we_nope_00'", "no main weapon"):
+            self.assertTrue(any(text in p for p in probs), (text, probs))
+        self.assertTrue(c.check({**good, "from": "zzz_00"}))
+        many = {**good, "weapons": {"main": ["we_gfm_00_00"], "sub": [f"w{i}" for i in range(14)]}}
+        self.assertTrue(any("at most 16" in p for p in c.check(many, new_weapons=[f"w{i}" for i in range(14)])))
+
+    def test_from_folder_details(self):
+        from psu import unitpackage as UP
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "unit", "ms", "abc_00"))
+            open(os.path.join(d, "unit", "ms", "abc_00", "abc_00_Mdl.bin"), "wb").write(b"m")
+            open(os.path.join(d, "export_report.txt"), "w").write("r")
+            json.dump({"code": "abc_00", "from": "gfm_00", "look": {"ユニットモデル": "abc_00"}},
+                      open(os.path.join(d, "unit.json"), "w", encoding="utf-8"))
+            path, left = UP.from_folder(d, details={"name": "A", "levels": 1, "stats": {"1": {"hp": 9}}, "x": 1})
+            self.assertEqual(left, [])
+            pkg, files = K.read(path)
+            self.assertEqual(pkg["unit"]["name"], "A")
+            self.assertEqual(pkg["unit"]["stats"], {"1": {"hp": 9}})
+            self.assertNotIn("x", pkg["unit"])
+            self.assertEqual(json.load(open(os.path.join(d, "unit.json"), encoding="utf-8"))["name"], "A")
+
+
+if __name__ == "__main__":
+    unittest.main()

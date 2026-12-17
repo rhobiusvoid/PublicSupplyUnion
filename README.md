@@ -4,7 +4,7 @@ Modding tools for a certain 6v6 game: a way to make a
 custom unit, whether a kitbash or refit of suits already in the game or an outsider such as a Patlabor or a
 Scopedog, without re-learning the engine's traps each time.
 
-**Version 0.2.0: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
+**Version 0.2.3: community test release.** Start with [docs/QUICKSTART.md](docs/QUICKSTART.md);
 report problems as in [docs/REPORTING.md](docs/REPORTING.md); limits in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md);
 the plan in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -17,6 +17,8 @@ What it does (Blender add-on, PSU tab in the 3D view sidebar):
   your edits and the far model is rebuilt from them (simplified, painted from a small copy of the suit's textures).
 - **Textures**: paint the colour maps in Blender, or save any texture (colour, gloss, paint regions, bump) as PNG
   and replace it from a PNG; export writes them in the game's formats.
+- **PMU packages**: a new suit in one file, with its name, stats, skills and weapons filled in a form
+  ([docs/PACKAGES.md](docs/PACKAGES.md)), ready for the server owner to review and import.
 - **Check** any mod folder for the problems the first custom unit ran into, explained in plain words.
 - **Server data from the server**: unit codes, motion banks, weapons and melee tables come from the game server
   your PMU launcher uses, kept up to date automatically.

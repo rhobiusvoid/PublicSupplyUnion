@@ -64,7 +64,8 @@ are in their own collections in the Outliner.
 4. Read `export_report.txt` in that folder: the files, any warnings (weights moved to a parent bone because a part
    cannot use that bone, vertex groups that are not bones ...) and the automatic check.
 5. Look at the result: set that folder as **Mod folder to view** and import the model again.
-6. Send the folder to the server admin to test in game.
+6. Send the folder to the server admin to test in game. For a new suit, send a **PMU package** instead: one file
+   with the model and its name, stats, skills and weapons. See [PACKAGES.md](PACKAGES.md).
 
 ## 3a. Textures
 
@@ -103,7 +104,7 @@ silently swap, a texture table that points at the wrong place, melee rows the ga
 log, with your user name removed) to `Documents/PSU mods/reports` and opens that folder. Send it, with a
 screenshot if you can, in the server's modding channel. See [REPORTING.md](REPORTING.md).
 
-## Known limits (0.2)
+## Known limits (0.2.3)
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The big ones: walks and runs look stiff-legged in Blender (the game's leg IK
 is not simulated yet); melee hit shapes are our reading of the tables; textures and rebuilt far models are untested

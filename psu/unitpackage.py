@@ -159,21 +159,28 @@ def unit_from_json(entry):
     return u
 
 
-def from_folder(folder, out=None, author="", notes=""):
+def from_folder(folder, out=None, author="", notes="", details=None):
     """Pack an export folder (its game files + unit.json) into <folder>/<code>.pmupkg (or out).
     Only the suit's own files go in (its model, paint pack and motion bank); reports and other files stay out.
-    -> (package path, [files left out])"""
+    details: name / brief / levels / stats / skills / weapons (the add-on's Suit details form) over unit.json's;
+    they are written into unit.json too. -> (package path, [files left out])"""
     import json
     import os
-    with open(os.path.join(folder, "unit.json"), encoding="utf-8") as f:
-        unit = unit_from_json(json.load(f))
+    jp = os.path.join(folder, "unit.json")
+    with open(jp, encoding="utf-8") as f:
+        entry = json.load(f)
+    if details:
+        entry.update({k: v for k, v in details.items() if k in KEYS})
+        with open(jp, "w", encoding="utf-8") as f:
+            json.dump(entry, f, ensure_ascii=False, indent=2)
+    unit = unit_from_json(entry)
     files, left = {}, []
     for d, _, names in os.walk(folder):
         for n in names:
             p = os.path.join(d, n)
             rel = os.path.relpath(p, folder).replace(os.sep, "/")
-            if rel == "unit.json" or rel.endswith(K.EXT):
-                continue
+            if rel in ("unit.json", "export_report.txt", "psu_check.txt") or rel.endswith(K.EXT):
+                continue  # the export's own reports and earlier packages are not part of the suit
             if allowed_file(rel, unit):
                 with open(p, "rb") as f:
                     files[rel] = f.read()

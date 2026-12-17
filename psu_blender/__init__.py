@@ -160,6 +160,7 @@ class PSU_OT_refresh_server(bpy.types.Operator):
         def run():
             cfg = lib("config")
             cfg.fetch_server_patch(force=True)
+            _DETAILS_CAT.clear()  # the suit details' skill / weapon lists come from the patch
             _apply_prefs()
             msg = cfg.server_patch_status() or "no game server set up"
             LOG.info(msg)
@@ -409,8 +410,8 @@ class PSU_OT_export(bpy.types.Operator):
 
 
 class PSU_OT_make_package(bpy.types.Operator):
-    """Pack the export folder of a new model (its files and unit.json) into one .pmupkg for the server owner. Add
-    name, levels, stats, skills and weapons to unit.json first if you want to suggest them (see the help)"""
+    """Pack the export folder of a new model (its files and unit.json) into one .pmupkg for the server owner, with
+    the name, levels, stats, skills and weapons from the Suit details panel"""
     bl_idname = "psu.make_package"
     bl_label = "Make PMU package"
 
@@ -425,7 +426,19 @@ class PSU_OT_make_package(bpy.types.Operator):
 
         def run():
             unitpackage = lib("unitpackage")
-            path, left = unitpackage.from_folder(folder)
+            details = details_block(s)
+            if details:
+                try:
+                    probs = details_problems(s, rig)
+                except Exception as e:  # no server data here: pack anyway, the server owner's import checks again
+                    probs = []
+                    self.report({"WARNING"}, f"Suit details not checked ({_friendly(e)})")
+                if probs:
+                    for p in probs[:8]:
+                        self.report({"WARNING"}, p)
+                    raise ValueError(f"{len(probs)} problem{'s' if len(probs) > 1 else ''} in the suit details "
+                                     "(Suit details panel > Check details)")
+            path, left = unitpackage.from_folder(folder, details=details)
             if left:
                 self.report({"WARNING"}, f"Left out (not the suit's own files): {', '.join(left[:5])}")
             self.report({"INFO"}, f"Package written: {path}")
@@ -501,6 +514,239 @@ class PSU_OT_report(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# ---------------------------------------------------------------- suit details (a unit package's name, stats, skills, weapons)
+_DETAILS_CAT = []
+INT_STATS = {"cost", "hp", "ballistic_resist", "beam_resist", "melee_resist", "ranged_boost", "melee_boost", "respawn"}
+SLOT_ITEMS = [("main", "Main", "A main weapon (the suit can switch between its main weapons)"),
+              ("melee", "Melee", "A melee weapon"),
+              ("sub", "Sub", "A sub weapon")]
+
+
+def details_catalog():
+    """psu.unitdetails.Catalog of the server's data patch (cached; the Refresh button clears it)"""
+    if not _DETAILS_CAT:
+        _DETAILS_CAT.append(lib("unitdetails").Catalog())
+    return _DETAILS_CAT[0]
+
+
+def _code(label):
+    """'Name [code]' (or a bare code typed in) -> code"""
+    t = label.strip()
+    if t.endswith("]") and "[" in t:
+        return t[t.rindex("[") + 1:-1].strip()
+    return t
+
+
+def _search(items, edit_text):
+    words = edit_text.lower().split()
+    out = [lab for _, lab in items if all(w in lab.lower() for w in words)]
+    return out[:300]
+
+
+def _skill_search(self, context, edit_text):
+    try:
+        return _search(details_catalog().skills(), edit_text)
+    except Exception as e:  # no server data patch yet
+        return [f"(no server data: {_friendly(e)})"]
+
+
+def _weapon_search(self, context, edit_text):
+    try:
+        return _search(details_catalog().weapons(), edit_text)
+    except Exception as e:
+        return [f"(no server data: {_friendly(e)})"]
+
+
+class PSU_SkillItem(bpy.types.PropertyGroup):
+    label: bpy.props.StringProperty(name="", search=_skill_search,
+                                    description="A skill (type part of its name or code to search)")
+
+
+class PSU_WeaponItem(bpy.types.PropertyGroup):
+    label: bpy.props.StringProperty(name="", search=_weapon_search,
+                                    description="A weapon (type part of its name or code to search)")
+    slot: bpy.props.EnumProperty(name="", items=SLOT_ITEMS, default="sub")
+
+
+def _level_annotations():
+    UP = lib("unitpackage")
+    ann = {}
+    for name in UP.STATS:
+        label = UP.STAT_LABELS.get(name, name)
+        if name in INT_STATS:
+            ann[name] = bpy.props.IntProperty(name=label, min=-100 if name.endswith("_boost") else 0)
+        else:
+            ann[name] = bpy.props.FloatProperty(name=label, min=0.0, precision=2)
+    ann["skills"] = bpy.props.CollectionProperty(type=PSU_SkillItem)
+    return ann
+
+
+PSU_LevelDetails = type("PSU_LevelDetails", (bpy.types.PropertyGroup,), {"__annotations__": _level_annotations()})
+
+
+def _levels_changed(self, context):
+    """keep one entry per level; new levels start as a copy of the highest one so far"""
+    while len(self.d_level_list) < self.d_levels:
+        new = self.d_level_list.add()
+        if len(self.d_level_list) > 1:
+            _copy_level(self.d_level_list[len(self.d_level_list) - 2], new)
+    if self.d_show_level > self.d_levels:
+        self.d_show_level = self.d_levels
+
+
+def _copy_level(src, dst):
+    for name in lib("unitpackage").STATS:
+        setattr(dst, name, getattr(src, name))
+    dst.skills.clear()
+    for sk in src.skills:
+        dst.skills.add().label = sk.label
+
+
+def details_block(s):
+    """The unit block fields the form holds ({} until it was filled)"""
+    if not s.d_filled:
+        return {}
+    UP = lib("unitpackage")
+    out = {"levels": s.d_levels}
+    if s.d_name.strip():
+        out["name"] = s.d_name.strip()
+    if s.d_brief.strip():
+        out["brief"] = s.d_brief.strip()
+    stats, skills = {}, {}
+    for i in range(min(s.d_levels, len(s.d_level_list))):
+        lv = s.d_level_list[i]
+        stats[str(i + 1)] = {n: (int(getattr(lv, n)) if n in INT_STATS else round(float(getattr(lv, n)), 3))
+                             for n, (table, _, _) in UP.STATS.items() if table == "LEVEL" or i == 0}
+        skills[str(i + 1)] = [_code(x.label) for x in lv.skills if x.label.strip()]
+    out["stats"], out["skills"] = stats, skills
+    weapons = {slot: [] for slot, _, _ in SLOT_ITEMS}
+    for w in s.d_weapons:
+        if w.label.strip():
+            weapons[w.slot].append(_code(w.label))
+    out["weapons"] = {k: v for k, v in weapons.items() if v}
+    return out
+
+
+def details_problems(s, rig):
+    """[problems] of the form's details for the importing server ([] when it has nothing to say)"""
+    block = details_block(s)
+    if not block:
+        return []
+    block["from"] = (rig.get("psu_unit") or rig["psu_model"]) if rig else s.d_donor
+    return details_catalog().check(block)
+
+
+class PSU_OT_details_from_donor(bpy.types.Operator):
+    """Fill the suit details with the suit you imported: its stats and skills at every level and its weapons
+    (then change what you want)"""
+    bl_idname = "psu.details_from_donor"
+    bl_label = "Start from the imported suit"
+
+    def execute(self, context):
+        s = context.scene.psu
+        rig = _active_rig(context)
+        if not rig:
+            self.report({"ERROR"}, "Select the imported suit (its armature or one of its meshes) first")
+            return {"CANCELLED"}
+
+        def run():
+            cat = details_catalog()
+            donor = rig.get("psu_unit") or rig["psu_model"]
+            d = cat.donor_details(donor)
+            s.d_donor = donor
+            s.d_level_list.clear()
+            s.d_levels = d["levels"]
+            s.d_level_list.clear()
+            for lv in range(1, d["levels"] + 1):
+                item = s.d_level_list.add()
+                for name, v in d["stats"][str(lv)].items():
+                    setattr(item, name, v)
+                for c in d["skills"][str(lv)]:
+                    item.skills.add().label = f"{cat.skill_name(c)} [{c}]"
+            s.d_weapons.clear()
+            for slot in ("main", "melee", "sub"):
+                for c in d["weapons"].get(slot, []):
+                    w = s.d_weapons.add()
+                    w.slot, w.label = slot, f"{cat.weapon_name(c)} [{c}]"
+            if not s.d_name.strip():
+                s.d_name = cat.unit_name(donor) + " (custom)"
+            s.d_show_level = 1
+            s.d_filled = True
+            self.report({"INFO"}, f"Details filled from {cat.unit_name(donor)} [{donor}]: {d['levels']} levels")
+            return True
+
+        return {"FINISHED"} if guarded(self, "Suit details", run) else {"CANCELLED"}
+
+
+class PSU_OT_details_copy_up(bpy.types.Operator):
+    """Copy the shown level's stats and skills to every higher level"""
+    bl_idname = "psu.details_copy_up"
+    bl_label = "Copy to higher levels"
+
+    def execute(self, context):
+        s = context.scene.psu
+        i = s.d_show_level - 1
+        for k in range(i + 1, min(s.d_levels, len(s.d_level_list))):
+            _copy_level(s.d_level_list[i], s.d_level_list[k])
+        return {"FINISHED"}
+
+
+class PSU_OT_details_skill(bpy.types.Operator):
+    """Add a skill slot to the shown level, or remove one"""
+    bl_idname = "psu.details_skill"
+    bl_label = "Skill"
+    index: bpy.props.IntProperty(default=-1)  # -1 = add
+
+    def execute(self, context):
+        s = context.scene.psu
+        lv = s.d_level_list[s.d_show_level - 1]
+        if self.index < 0:
+            if len(lv.skills) >= 16:
+                self.report({"WARNING"}, "A suit has 16 skill slots")
+                return {"CANCELLED"}
+            lv.skills.add()
+        elif self.index < len(lv.skills):
+            lv.skills.remove(self.index)
+        return {"FINISHED"}
+
+
+class PSU_OT_details_weapon(bpy.types.Operator):
+    """Add a weapon to the loadout, or remove one"""
+    bl_idname = "psu.details_weapon"
+    bl_label = "Weapon"
+    index: bpy.props.IntProperty(default=-1)  # -1 = add
+    slot: bpy.props.EnumProperty(items=SLOT_ITEMS, default="sub")
+
+    def execute(self, context):
+        s = context.scene.psu
+        if self.index < 0:
+            s.d_weapons.add().slot = self.slot
+        elif self.index < len(s.d_weapons):
+            s.d_weapons.remove(self.index)
+        return {"FINISHED"}
+
+
+class PSU_OT_details_check(bpy.types.Operator):
+    """Check the suit details the way the server owner's import will"""
+    bl_idname = "psu.details_check"
+    bl_label = "Check details"
+
+    def execute(self, context):
+        s = context.scene.psu
+
+        def run():
+            probs = details_problems(s, _active_rig(context))
+            for p in probs[:8]:
+                self.report({"WARNING"}, p)
+            if probs:
+                self.report({"ERROR"}, f"{len(probs)} problem{'s' if len(probs) > 1 else ''} in the suit details")
+            else:
+                self.report({"INFO"}, "Suit details: no problems")
+            return not probs
+
+        return {"FINISHED"} if guarded(self, "Check details", run) else {"CANCELLED"}
+
+
 # ---------------------------------------------------------------- UI
 class PSU_SceneSettings(bpy.types.PropertyGroup):
     rt_source: bpy.props.PointerProperty(
@@ -570,6 +816,17 @@ class PSU_SceneSettings(bpy.types.PropertyGroup):
     check_dir: bpy.props.StringProperty(name="Folder", subtype="DIR_PATH", description="A mod folder to check")
     check_units: bpy.props.StringProperty(name="Units", description="Unit codes to check tables for, comma "
                                                                     "separated (needs the server data patch)")
+    # suit details (a new suit's package): name, levels, stats and skills per level, weapons
+    d_filled: bpy.props.BoolProperty(default=False)
+    d_donor: bpy.props.StringProperty()
+    d_name: bpy.props.StringProperty(name="Name", description="The suit's name in game (English)")
+    d_brief: bpy.props.StringProperty(name="Description", description="One line about the suit (optional)")
+    d_levels: bpy.props.IntProperty(name="Levels", default=1, min=1, max=49, update=_levels_changed,
+                                    description="How many levels the suit has (each has its own stats and skills)")
+    d_show_level: bpy.props.IntProperty(name="Level", default=1, min=1, max=49,
+                                        description="The level whose stats and skills are shown")
+    d_level_list: bpy.props.CollectionProperty(type=PSU_LevelDetails)
+    d_weapons: bpy.props.CollectionProperty(type=PSU_WeaponItem)
 
 
 class _Panel:
@@ -793,6 +1050,69 @@ class PSU_PT_export(_Panel, bpy.types.Panel):
         col.label(text="Painted / replaced textures go in too (Textures panel)")
 
 
+class PSU_PT_suit_details(_Panel, bpy.types.Panel):
+    bl_label = "Suit details (PMU package)"
+    bl_parent_id = "PSU_PT_main"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        s = context.scene.psu
+        col = self.layout.column()
+        if not s.new_model.strip():
+            col.label(text="For a new suit: set a Model name in Export", icon="INFO")
+            return
+        rig = _active_rig(context)
+        donor = (rig.get("psu_unit") or rig["psu_model"]) if rig else s.d_donor
+        col.operator("psu.details_from_donor", icon="IMPORT",
+                     text=f"Start from {donor}" if donor else "Start from the imported suit")
+        if not s.d_filled:
+            col.label(text="Fills stats, skills and weapons from the suit you imported", icon="INFO")
+            return
+        col.prop(s, "d_name")
+        col.prop(s, "d_brief")
+        col.prop(s, "d_levels")
+        if len(s.d_level_list) < s.d_levels:
+            col.label(text="Change Levels once more to add the new levels", icon="ERROR")
+            return
+        row = col.row(align=True)
+        row.prop(s, "d_show_level")
+        row.operator("psu.details_copy_up", icon="SORT_ASC")
+        lv = s.d_level_list[min(s.d_show_level, s.d_levels) - 1]
+        box = col.box()
+        box.label(text=f"Lv{s.d_show_level} stats", icon="PROPERTIES")
+        grid = box.grid_flow(columns=2, even_columns=True)
+        stats = lib("unitpackage").STATS
+        for name, (table, _, _) in stats.items():
+            if table == "LEVEL":
+                grid.prop(lv, name)
+        box.label(text="Every level:")
+        grid = box.grid_flow(columns=2, even_columns=True)
+        for name, (table, _, _) in stats.items():
+            if table != "LEVEL":
+                grid.prop(s.d_level_list[0], name)
+        box = col.box()
+        box.label(text=f"Lv{s.d_show_level} skills ({len(lv.skills)}/16)", icon="MODIFIER")
+        for i, sk in enumerate(lv.skills):
+            row = box.row(align=True)
+            row.prop(sk, "label")
+            row.operator("psu.details_skill", text="", icon="X").index = i
+        box.operator("psu.details_skill", text="Add skill", icon="ADD").index = -1
+        box = col.box()
+        box.label(text="Weapons (every level)", icon="TOOL_SETTINGS")
+        for i, w in enumerate(s.d_weapons):
+            row = box.row(align=True)
+            row.prop(w, "slot")
+            row.prop(w, "label")
+            row.operator("psu.details_weapon", text="", icon="X").index = i
+        row = box.row(align=True)
+        for slot, label, _ in SLOT_ITEMS:
+            op = row.operator("psu.details_weapon", text=f"Add {label.lower()}", icon="ADD")
+            op.index, op.slot = -1, slot
+        box.label(text="Shields, IK helpers and shared actions come from the donor")
+        col.operator("psu.details_check", icon="CHECKMARK")
+        col.operator("psu.make_package", icon="PACKAGE")
+
+
 class PSU_PT_check(_Panel, bpy.types.Panel):
     bl_label = "Check a mod folder"
     bl_parent_id = "PSU_PT_main"
@@ -818,9 +1138,12 @@ class PSU_PT_help(_Panel, bpy.types.Panel):
         col.label(text="Reports go to Documents/PSU mods/reports")
 
 
-CLASSES = (PSU_Preferences, PSU_SceneSettings, PSU_OT_refresh_server, PSU_OT_retarget, PSU_OT_save_motion,
-           PSU_OT_texture_save, PSU_OT_texture_replace, PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_make_package, PSU_OT_check,
-           PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_textures, PSU_PT_export, PSU_PT_check, PSU_PT_help)
+CLASSES = (PSU_Preferences, PSU_SkillItem, PSU_WeaponItem, PSU_LevelDetails, PSU_SceneSettings,
+           PSU_OT_refresh_server, PSU_OT_retarget, PSU_OT_save_motion, PSU_OT_texture_save, PSU_OT_texture_replace,
+           PSU_OT_import_suit, PSU_OT_play, PSU_OT_export, PSU_OT_make_package, PSU_OT_details_from_donor,
+           PSU_OT_details_copy_up, PSU_OT_details_skill, PSU_OT_details_weapon, PSU_OT_details_check, PSU_OT_check,
+           PSU_OT_report, PSU_PT_main, PSU_PT_motions, PSU_PT_textures, PSU_PT_export, PSU_PT_suit_details,
+           PSU_PT_check, PSU_PT_help)
 
 
 def register():
