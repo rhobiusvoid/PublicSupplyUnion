@@ -365,6 +365,7 @@ def step_images(gp, t):
 
 def apply(cpk, ev, get_file, cpk_replace):
     """Write the events into the CPK's param files. get_file/cpk_replace come from rotation."""
+    orig_wp, orig_equip = get_file(cpk, "weapon_param.bin"), get_file(cpk, "weapon_equip_param.bin")  # melee_guard
     sp = get_file(cpk, "system_param.bin")
     s = ev["startDash"]
     sp = set_cells(sp, "SDC_PARAM", 0, {0: s["on"], 1: s["days"], 2: s["dp"], 3: s["exp"], 4: s["cp"],
@@ -467,6 +468,11 @@ def apply(cpk, ev, get_file, cpk_replace):
         cpk = stickers.apply_rows(cpk, ev, get_file, cpk_replace)
     if ev.get("animRows"):  # before tableEdits, which may tune the new rows
         cpk = apply_anim_rows(cpk, ev["animRows"], get_file, cpk_replace)
+    edited = set()  # melee numbers whose rows tableEdits change (row indices are the table's before the sort)
+    pre = table_rows(get_file(cpk, "weapon_param.bin"), "INFIGHT")
+    for r in ((ev.get("tableEdits") or {}).get("weapon_param.bin") or {}).get("INFIGHT", {}):
+        if 0 <= int(r) < len(pre):
+            edited.add(pre[int(r)][0])
     if ev.get("tableEdits"):
         cpk = apply_table_edits(cpk, ev["tableEdits"], get_file, cpk_replace)
     cpk = unsell_special_levels(cpk, get_file, cpk_replace)
@@ -476,6 +482,15 @@ def apply(cpk, ev, get_file, cpk_replace):
     sw = sort_infight(wp)
     if sw is not wp:
         cpk = cpk_replace(cpk, "weapon_param.bin", sw)
+    if ev.get("meleeGuard", True):  # "meleeGuard": false turns it off (only for a guard that is wrong)
+        ucodes = [r[0] for r in table_rows(get_file(cpk, "unit_param.bin"), "UNIQUE")]
+        bad = melee_guard(orig_wp, sw, orig_equip, get_file(cpk, "weapon_equip_param.bin"), ucodes,
+                          unit_bank_hashes(cpk, get_file, ucodes), ev, edited)
+        if bad:
+            lines = [f"  {u} / {w} (melee {n}): {why}" for u, w, n, why in bad[:15]]
+            raise ValueError(f"Melee guard: {len(bad)} stock suit melee swing(s) would change although nothing in the "
+                             "setup asks for it (a row in the wrong place, or a shared row edited):\n" + "\n".join(lines) +
+                             (f"\n  ... and {len(bad) - 15} more" if len(bad) > 15 else ""))
     return cpk
 
 
@@ -740,18 +755,94 @@ def unit_bank_hashes(cpk, get_file, codes):
     return {i: fnv1(by[fnv1(c)]) for i, c in enumerate(codes) if isinstance(by.get(fnv1(c)), str)}
 
 
-def infight_row(rows, no, unit_row=0, bank_hash=None):
-    """The INFIGHT row (index) the game uses for melee number no on suit unit_row: the suit's own row, else the
-    default row (suit 0) for its motion bank, else the default row for any bank (fnv1("0")). None if there is none."""
-    own = [i for i, r in enumerate(rows) if r[0] == no and r[1] == unit_row] if unit_row else []
-    if own:
-        return own[0]
-    dflt = [i for i, r in enumerate(rows) if r[0] == no and r[1] == 0]
-    for want in ([bank_hash] if bank_hash is not None else []) + [fnv1("0")]:
-        hit = [i for i in dflt if rows[i][2] == want]
-        if hit:
-            return hit[0]
-    return dflt[0] if dflt else None
+def infight_order(rows):
+    """INFIGHT row indices in the order the build leaves them (sort_infight): by melee number, each number's
+    generic default row (unit 0, tag fnv1("0")) last, otherwise as they are."""
+    h0 = fnv1("0")
+    return sorted(range(len(rows)), key=lambda i: (rows[i][0], rows[i][1] == 0 and rows[i][2] == h0))
+
+
+def infight_row(rows, no, unit_row=0, bank_hash=None, as_is=False):
+    """The INFIGHT row (index) the game uses for melee number no on suit unit_row, as the exe's lookup 0x140a0f780
+    does it (decompiled 2026-12-17) on the table as the build leaves it (infight_order): walk the rows of that number
+    from the top, stop at the first one for this suit (ユニットコード) or for its motion bank (ユニットアニメ =
+    fnv1(bank)); none -> the LAST row of the number, whatever suit it is for. None if the number has no rows.
+    as_is: walk the rows in their actual order (a finished table, as the game reads it; melee_guard)."""
+    hit = None
+    for i in (range(len(rows)) if as_is else infight_order(rows)):
+        r = rows[i]
+        if r[0] > no:
+            break
+        if r[0] == no:
+            hit = i
+            if (unit_row and r[1] == unit_row) or (bank_hash is not None and r[2] == bank_hash):
+                return i
+    return hit
+
+
+def generic_default_row(rows, no):
+    """The number's generic default row (unit 0, tag fnv1("0")): what suits without a row of their own get. None if
+    it has none (then they get the number's last row)."""
+    h0 = fnv1("0")
+    return next((i for i, r in enumerate(rows) if r[0] == no and r[1] == 0 and r[2] == h0), None)
+
+
+def melee_guard(orig_wp, wp, orig_equip, equip, ucodes, banks, ev, edited_numbers=()):
+    """Every stock suit's melee swings must come out of the build as in the game's own data, unless the setup asks
+    for a change: [(suit code, weapon code, melee number, what differs)] for the ones that do not (2026-12-17: new
+    suits' rows placed after a number's default row gave 37 stock suits another suit's beam saber, heat hawk and
+    naginata swings; nothing asked for that). Per suit and melee weapon (stock loadout and the new one) the row the
+    game picks (infight_row) in the original and the built table are compared, everything but the row's own
+    number / suit / bank tag. Allowed: a weapon whose melee number changed (Weapon Tuning, own rows), weaponRows
+    melee for that suit or "default", tableEdits on rows of that number (edited_numbers)."""
+    def melee(b):
+        h = table_header(b, "UNIQUE")
+        bc, pc = h.index("弾タイプ"), h.index("個別パラメータID")
+        return {r[0]: r[pc] for r in table_rows(b, "UNIQUE") if isinstance(r[0], str) and r[bc] == 11}
+    om, nm = melee(orig_wp), melee(wp)
+    orows, nrows = table_rows(orig_wp, "INFIGHT"), table_rows(wp, "INFIGHT")
+    allow_all, allow = set(edited_numbers), set()
+    for code, spec in (ev.get("weaponRows") or {}).items():
+        no = nm.get(code)
+        for who in (spec.get("melee") or {}):
+            if who == "default":
+                allow_all.add(no)
+            else:
+                allow.add((who, no))
+    wcodes = [r[0] for r in table_rows(wp, "UNIQUE")]
+    ocodes = [r[0] for r in table_rows(orig_wp, "UNIQUE")]
+
+    def loadout(eq, codes):
+        out = {}
+        for r in table_rows(eq, "UNIQUE"):
+            out.setdefault(r[0], set()).update(codes[r[k]] for k in range(1, len(r), 3)
+                                               if isinstance(r[k], int) and 0 < r[k] < len(codes))
+        return out
+    olo, nlo = loadout(orig_equip, ocodes), loadout(equip, wcodes)
+    cols = table_header(wp, "INFIGHT")
+    bad, seen = [], set()
+    for ui in sorted(olo):
+        if not 0 < ui < len(ucodes):
+            continue
+        for w in sorted((olo.get(ui, set()) | nlo.get(ui, set())) & set(om)):
+            no = om[w]
+            if nm.get(w) != no or no in allow_all or (ucodes[ui], no) in allow or (ui, no) in seen:
+                continue
+            seen.add((ui, no))
+            a = infight_row(orows, no, ui, banks.get(ui), as_is=True)
+            b = infight_row(nrows, no, ui, banks.get(ui), as_is=True)  # the order the game will read
+            if a is None or b is None:
+                if (a is None) != (b is None):
+                    bad.append((ucodes[ui], w, no, "no melee row" if b is None else "a row it never had"))
+                continue
+            diff = [f"{cols[k]} {orows[a][k]} -> {nrows[b][k]}" for k in range(3, len(cols))
+                    if orows[a][k] != nrows[b][k]]
+            if diff:
+                who = "its own row" if nrows[b][1] == ui else ("the default row" if nrows[b][1] == 0
+                                                               else f"suit {nrows[b][1]}'s row")
+                bad.append((ucodes[ui], w, no, f"now uses {who}: " + ", ".join(diff[:4]) +
+                            (f" (+{len(diff) - 4} more)" if len(diff) > 4 else "")))
+    return bad
 
 
 PREVIEW_SECTIONS = ("newProjectiles", "newUnits", "newWeapons", "units", "weaponTuning")
@@ -825,8 +916,8 @@ def apply_weapon_rows(cpk, spec, get_file, cpk_replace):
                 raise ValueError(f"weaponRows {code}: not a melee weapon (弾タイプ {bt})")
             rows = table_rows(wp, "INFIGHT")
             if who == "default":
-                at = infight_row(rows, pid)
-                if at is None or rows[at][1] != 0:
+                at = generic_default_row(rows, pid)
+                if at is None:
                     raise ValueError(f"weaponRows {code}: melee number {pid} has no default row")
             else:
                 if who not in ucodes:

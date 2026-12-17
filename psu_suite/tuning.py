@@ -996,7 +996,7 @@ class WeaponTuningTab:
             return
         inf = d["tables"]["INFIGHT"]
         if who == "default":
-            at = E.infight_row(inf, pid)
+            at = E.generic_default_row(inf, pid)
         elif who in d["units"]:
             ui = d["units"].index(who)
             at = E.infight_row(inf, pid, ui, d["banks"].get(ui))

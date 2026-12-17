@@ -170,3 +170,29 @@ class InfightOrder(unittest.TestCase):
             grp = [r for r in out if r[0] == no]
             d = [i for i, r in enumerate(grp) if r[1] == 0 and r[2] == h0]
             self.assertTrue(not d or all(r[1] == 0 for r in grp[d[-1]:]), no)
+
+    def test_guard_catches_a_row_after_the_default(self):
+        """the 2026-12-17 bug: a new suit's row after the generic default -> stock suits flagged; sorted -> clean"""
+        from psu_suite import events_build as E, suite_data
+        try:
+            d = suite_data.PatchData()
+            wp, eq = d.bin("weapon_param.bin"), d.bin("weapon_equip_param.bin")
+        except (OSError, ValueError, KeyError) as e:
+            raise unittest.SkipTest(f"no data patch: {e}")
+        rows = E.table_rows(wp, "INFIGHT")
+        ucodes = [r[0] for r in E.table_rows(d.bin("unit_param.bin"), "UNIQUE")]
+        src = next(i for i, r in enumerate(rows) if r[0] == 1 and r[1] != 0)
+        b = E.set_rows(wp, "INFIGHT", len(rows) + 1, template_row=src)
+        h = E.table_header(b, "INFIGHT")
+        b = E.set_numbers(b, "INFIGHT", {len(rows): {1: 768, h.index("後挌闘移動速度"): 220.0}})  # appended = after
+        from psu_suite import rotation as R
+        old_sort = R.csvb_replace  # the old key: number only (stable) = the row lands after the default
+        _, ds, hdr = E._parse(b)
+        dd = {x["name"]: x for x in ds}["INFIGHT"]
+        raw = [b[dd["dataoff"] + i * dd["stride"]:dd["dataoff"] + (i + 1) * dd["stride"]] for i in range(dd["rows"])]
+        rr = E.table_rows(b, "INFIGHT")
+        bad_b = old_sort(b, {"INFIGHT": [raw[i] for i in sorted(range(len(raw)), key=lambda i: rr[i][0])]})
+        bad = E.melee_guard(wp, bad_b, eq, eq, ucodes, {}, {})
+        self.assertTrue(any(w == "at_gm__00_00" for _, w, _, _ in bad), bad[:3])
+        self.assertEqual(E.melee_guard(wp, E.sort_infight(b), eq, eq, ucodes, {}, {}), [])
+        self.assertEqual(E.melee_guard(wp, wp, eq, eq, ucodes, {}, {}), [])
