@@ -34,12 +34,15 @@ ENGINEERS = ["General", "Skilled", "Leona", "Mid-level", "Veteran", "Elite"]
 # (label, offset, format, help) for the plain number fields, by section
 WALLET = [("DP", 0x98, "<I", ""), ("Free G-Tokens", 0xF4, "<I", ""), ("Paid G-Tokens", 0xFC, "<I", ""),
           ("Recycle Tickets", 0x10C, "<I", ""), ("EX Coins", 0x1F8, "<I", "Expansion Facility currency"),
-          ("EX Tickets", 0x200, "<I", "Expansion Skill level-up currency")] + \
+          ("EX Tickets", 0x200, "<I", "Expansion Skill level-up currency"),
+          ("Beauty Tickets (free)", 0x1DC, "<I", "Beauty Salon style changes; the game caps it at 999"),
+          ("Beauty Tickets (paid)", 0x1E4, "<I", "Spent after the free ones; capped at 999")] + \
          [(f"Mechanic Tickets {s} (owned)", 0x1D75FC + 4 * i, "<I", "Hangar skips cost 14 of the suit's star level")
           for i, s in enumerate(STARS)] + \
          [(f"Modification Kits {s} (owned)", 0x1DCF0C + 4 * i, "<I", "Opening custom part slots 5/6") for i, s in enumerate(STARS)] + \
          [(f"Premium Medals {m}", 0x1CE50C + 4 * i, "<I", "") for i, m in enumerate(("bronze", "silver", "gold", "platinum"))]
-ACCUM = {0xF4: 0xF0, 0xFC: 0xF8, 0x10C: 0x108, 0x1F8: 0x1F4, 0x200: 0x1FC}  # balance -> its "total ever received"
+ACCUM = {0xF4: 0xF0, 0xFC: 0xF8, 0x10C: 0x108, 0x1F8: 0x1F4, 0x200: 0x1FC,  # balance -> its "total ever received"
+         0x1DC: 0x1D8, 0x1E4: 0x1E0}  # Beauty Tickets (exe adders 0x1409a3ac0 / 0x1409a54f0; memory = save + 0x30)
 PILOT = [("Total EXP (sets the rank)", 0xA0, "<I", "The client computes the rank from this (atwiki promotion table)"),
          ("Rating now: ground", 0x1D79E6, "<H", ""), ("Rating now: space", 0x1D79E8, "<H", ""),
          ("Best rating: ground", 0x1D79F6, "<H", ""), ("Best rating: space", 0x1D79F8, "<H", ""),
@@ -49,7 +52,8 @@ PILOT = [("Total EXP (sets the rank)", 0xA0, "<I", "The client computes the rank
 TOTALS = [("Total DP acquired", 0x94, "<I"), ("Total sorties", 0xA4, "<I"), ("Total wins (probably)", 0xA8, "<I"),
           ("Times praised", 0x100, "<I"), ("Total free tokens received", 0xF0, "<I"), ("Total paid tokens received", 0xF8, "<I"),
           ("Total RT acquired", 0x108, "<I"), ("Gacha draws", 0x128, "<I"), ("EX Coins acquired", 0x1F4, "<I"),
-          ("EX Tickets acquired", 0x1FC, "<I")] + \
+          ("EX Tickets acquired", 0x1FC, "<I"), ("Free Beauty Tickets acquired", 0x1D8, "<I"),
+          ("Paid Beauty Tickets acquired", 0x1E0, "<I")] + \
          [(f"Mechanic Tickets {s} acquired", 0x1D75E4 + 4 * i, "<I") for i, s in enumerate(STARS)] + \
          [(f"Modification Kits {s} acquired", 0x1DCEF4 + 4 * i, "<I") for i, s in enumerate(STARS)] + \
          [(f"Completed {m} missions", 0x1C8928 + 8 * i, "<I") for i, m in enumerate(("daily", "limited", "promotion", "monthly"))] + \

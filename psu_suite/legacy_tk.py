@@ -122,7 +122,8 @@ SUIT_KEYS = {"unit", "from", "main", "melee", "stats", "skills", "parts", "melee
              "reloadSeconds", "weapon"}
 SIT_STATS = ["HP", "耐実弾装甲", "耐ビーム装甲", "耐格闘装甲", "射撃補正", "格闘補正", "スラスター最大値", "走り速度"]
 GIFT_TYPES = {1: "Suit", 2: "Weapon", 3: "Custom part", 4: "Wear", 5: "Accessory", 7: "Marking", 8: "Ticket",
-              12: "DP", 15: "G-Tokens", 21: "Ticket (21)", 23: "Announcer"}
+              12: "DP", 15: "G-Tokens", 21: "Ticket (21)", 23: "Announcer", 24: "Beauty Tickets",
+              25: "Beauty Tickets (paid)"}  # 24/25: exe reward switch 0x1409a4a37 -> use_free_bt / use_paid_bt
 METHODS = {13: "DLC Bonus (shows as Product Code Bonus)"}
 DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
 SIZES = ["6v6", "5v5", "4v4", "3v3", "2v2", "1v1"]
