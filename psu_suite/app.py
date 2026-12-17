@@ -65,6 +65,7 @@ class Suite:
         self.balance = balance
         self.dlg = U.Dialogs(TITLE)
         self.ev = E.load()
+        self.ev_stamp = self.events_stamp()  # events.json as loaded: Save refuses if something else wrote it since
         self.saved = copy.deepcopy(self.ev)
         self.master = copy.deepcopy(self.ev) if balance else None  # what a balance package is measured against
         self.P = pvesim.PveData(G.capture())
@@ -338,8 +339,21 @@ class Suite:
                 t.reset()
         self.status = "Reverted."
 
+    @staticmethod
+    def events_stamp():
+        try:
+            st = os.stat(E.EVENTS)
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
     def save(self):
         if self.job is not None:
+            return
+        if self.events_stamp() != self.ev_stamp:
+            self.dlg.error("events.json was changed outside this window since it was opened (a script, an import or "
+                           "another suite). Saving now would undo that change, so nothing was saved. Close the "
+                           "suite and open it again, then redo your unsaved edits.")
             return
         ev = self.tidy(copy.deepcopy(self.ev))
         try:
@@ -392,6 +406,7 @@ class Suite:
             return
         restart = self.point_config(result["prices"])
         self.saved = copy.deepcopy(ev)
+        self.ev_stamp = self.events_stamp()
         self.status = "Saved " + datetime.now().strftime("%H:%M:%S") + "."
         msg = "Saved. Players get the changes at their next login."
         size = os.path.getsize(os.path.join(ROOT, "fixtures", OUT_PATCH))

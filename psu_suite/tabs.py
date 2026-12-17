@@ -841,10 +841,10 @@ class UnitsTab:
 
     def fill_levels(self, code, only_new=False):
         """Lv2+ entries of a suit from its Lv1 entry: every value changed on Lv1 goes to each higher level, moved by the
-        donor's own step between Lv1 and that level (HP, cost, corrections ... keep the game's progression), and each
-        skill in slots 1-16 on Lv1 (changed or the game's) goes up one skill level per suit level where it has one
-        (Enhancement and hidden slots: Lv1's changes only), so the
-        higher levels don't end up with Lv1 skills and only stronger weapons. only_new: leave levels that already have
+        donor's own step between Lv1 and that level (HP, cost, corrections ... keep the game's progression). Skills:
+        a slot changed on Lv1 carries over exactly as on Lv1; every other slot keeps the game's own value for that
+        level. (Until 12-17 every skill was also raised one skill level per suit level, which gave e.g. Dom Heavy
+        Arms Lv2 Resist Move Lv2: dropped at the owner's request.) only_new: leave levels that already have
         changes alone."""
         N = self.app.N
         units = self.units()
@@ -863,15 +863,10 @@ class UnitsTab:
             if not rowl or not row1:
                 continue
             lc = {}
-            for col in N.skill_cols:
+            for col in N.skill_cols:  # Lv1's skill changes only, never raised
                 i = N.lh.index(col)
-                if int(col) >= 16:  # Enhancement (17-24, the game's own rows step them) and hidden slots: Lv1's change only
-                    if col in lc1 and lc1[col] != rowl[i]:
-                        lc[col] = lc1[col]
-                    continue
-                up = self.skill_up(lc1.get(col, row1[i]), lv - 1)
-                if up != rowl[i]:
-                    lc[col] = up
+                if col in lc1 and lc1[col] != rowl[i]:
+                    lc[col] = lc1[col]
             for col, v in lc1.items():
                 if col in skill_cols or col not in N.lh:
                     continue
@@ -968,10 +963,10 @@ class UnitsTab:
                 self.add_levels(c)
                 self.fill_levels(c, only_new=True)
         U.hover("How many levels it has (its base has Lv1-%d). New levels start as Lv1's changes on the base's own level "
-                "steps, skills one level up per suit level." % max(donor))
+                "steps; skills as on Lv1." % max(donor))
         imgui.same_line()
         if U.button("Rebuild Lv2+ from Lv1"):
-            self.app.dlg.ask("Replace every change on this suit's Lv2+ with Lv1's (base level steps, skills raised)?",
+            self.app.dlg.ask("Replace every change on this suit's Lv2+ with Lv1's (base level steps, skills as on Lv1)?",
                              lambda: [self.fill_levels(c) for c in
                                       [code] + [x["code"] for x in self.new_units() if x.get("form_of") == code]])
         news = self.new_units()
@@ -1068,9 +1063,9 @@ class UnitsTab:
                     n = self.fill_levels(code)
                     self.app.status = f"Lv2+ of {N.unit(code)} rebuilt from Lv1 ({n} levels)"
                 self.app.dlg.ask("Replace every change on this suit's other levels with Lv1's (the game's own steps "
-                                 "between levels kept, skills one level higher per suit level)?", go)
+                                 "between levels kept; skills changed on Lv1 carry over as they are)?", go)
             U.hover("For balancing a whole suit at once: Lv2+ get Lv1's values plus the game's step from Lv1 to that "
-                    "level, and Lv1's skills raised one skill level per suit level where the skill has one.")
+                    "level. Skills you changed on Lv1 carry over unchanged; the other skills stay as the game has them.")
         self.draw_new_unit(code)
         lc = u.setdefault("level_cells", {})
         if imgui.begin_tab_bar("##utabs"):

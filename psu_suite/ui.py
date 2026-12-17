@@ -155,57 +155,99 @@ def opt_num(d, key, label, kind=int, lo=None, hi=None, width=90, to_ui=None, fro
 
 
 def choice(label, current, options, width=160):
-    """A plain combo. options: [value] or [(text, value)]. -> (changed, value)"""
+    """A plain combo. options: [value] or [(text, value)]. The list is as tall as the screen allows (ImGui's default
+    showed 8 rows) and opens scrolled to the current value. -> (changed, value)"""
     opts = [o if isinstance(o, tuple) else (str(o), o) for o in options]
     preview = next((t for t, v in opts if v == current), "" if current is None else str(current))
     imgui.set_next_item_width(width)
     out = (False, current)
-    if imgui.begin_combo(label, preview):
+    if imgui.begin_combo(label, preview, imgui.ComboFlags_.height_largest):
+        appearing = imgui.is_window_appearing()
         for i, (t, v) in enumerate(opts):
-            if imgui.selectable(f"{t}##{i}", v == current)[0]:
+            sel = v == current
+            if imgui.selectable(f"{t}##{i}", sel)[0]:
                 out = (True, v)
+            if sel:
+                imgui.set_item_default_focus()
+                if appearing:
+                    imgui.set_scroll_here_y(0.5)
         imgui.end_combo()
     return out
 
 
+_hi = {}  # pick() filter id -> highlighted row of the filtered list (Up/Down move it, Enter takes it)
+
+
 def pick(label, preview, options, width=320, popup_width=560, free_text=False):
-    """A combo with a filter box (type to narrow, Enter picks the first match).
-    options: [(text, value)] or a callable giving them. free_text: Enter with no match returns the typed text.
-    -> (changed, value)"""
+    """A combo with a filter box: type to narrow, Up/Down move the highlight, Enter picks it (or, with free_text and
+    nothing matching, the typed text). Opens on the current value; the list uses most of the screen height and
+    scrolls (mouse wheel or scrollbar) through every option.
+    options: [(text, value)] or a callable giving them. -> (changed, value)"""
     imgui.set_next_item_width(width)
+    line = imgui.get_text_line_height_with_spacing()
+    rows = max(10, int(imgui.get_main_viewport().size.y * 0.6 / line))
     imgui.set_next_window_size_constraints(ImVec2(popup_width, 0), ImVec2(1600, 1e4))
     res = (False, None)
     if imgui.begin_combo(label, preview or "", imgui.ComboFlags_.height_largest):
         fid = f"{label}#filter"
-        if imgui.is_window_appearing():
+        appearing = imgui.is_window_appearing()
+        if appearing:
             _query[fid] = ""
             imgui.set_keyboard_focus_here()
         imgui.set_next_item_width(-1)
-        ch, q = imgui.input_text_with_hint("##filter", "type to filter" + (" (Enter = use what you typed)" if free_text else ""),
+        ch, q = imgui.input_text_with_hint("##filter", "type to filter, Up/Down + Enter to pick" +
+                                          (" (Enter with no match = use what you typed)" if free_text else ""),
                                           _query.get(fid, ""))
+        opts = options() if callable(options) else options
         if ch:
             _query[fid] = q
-        opts = options() if callable(options) else options
+            _hi[fid] = 0
         ws = words(_query.get(fid, ""))
-        shown = [o for o in opts if matches(ws, o[0])] if ws else opts
+        shown = [o for o in opts if matches(ws, o[0])] if ws else list(opts)
+        scroll = None
+        if appearing:
+            _hi[fid] = next((i for i, o in enumerate(shown) if o[0] == preview), 0)
+            scroll = _hi[fid]
+        hi = min(_hi.get(fid, 0), max(len(shown) - 1, 0))
+        if shown and imgui.is_key_pressed(imgui.Key.down_arrow):
+            hi = scroll = min(hi + 1, len(shown) - 1)
+        elif shown and imgui.is_key_pressed(imgui.Key.up_arrow):
+            hi = scroll = max(hi - 1, 0)
+        elif shown and imgui.is_key_pressed(imgui.Key.page_down):
+            hi = scroll = min(hi + rows - 1, len(shown) - 1)
+        elif shown and imgui.is_key_pressed(imgui.Key.page_up):
+            hi = scroll = max(hi - rows + 1, 0)
+        _hi[fid] = hi
         enter = imgui.is_key_pressed(imgui.Key.enter) or imgui.is_key_pressed(imgui.Key.keypad_enter)
-        h = min(max(len(shown), 1), 20) * imgui.get_text_line_height_with_spacing() + 6
+        h = min(max(len(shown), 1), rows) * line + 6
         imgui.begin_child("##items", ImVec2(0, h))
+        if scroll is not None:  # keep the highlighted row in view
+            top, view = imgui.get_scroll_y(), h - 6
+            if appearing:
+                imgui.set_scroll_y(max(0.0, scroll * line - view / 2))
+            elif scroll * line < top:
+                imgui.set_scroll_y(scroll * line)
+            elif (scroll + 1) * line > top + view:
+                imgui.set_scroll_y((scroll + 1) * line - view)
         clip = imgui.ListClipper()
         clip.begin(len(shown))
         while clip.step():
             for i in range(clip.display_start, clip.display_end):
                 t, v = shown[i]
-                if imgui.selectable(f"{t}##{i}", t == preview)[0]:
+                if imgui.selectable(f"{t}##{i}", i == hi or t == preview)[0]:
                     res = (True, v)
         imgui.end_child()
         if not shown:
             imgui.text_disabled("(nothing matches)")
+        else:
+            imgui.text_disabled(f"{len(shown)} of {len(opts)}" if ws else f"{len(opts)} options")
         if enter and not res[0]:
-            if shown and ws:
-                res = (True, shown[0][1])
+            if shown and (ws or shown[hi][0] != preview):  # Enter on the unchanged current value just closes
+                res = (True, shown[hi][1])
             elif free_text and _query.get(fid, "").strip():
                 res = (True, _query[fid].strip())
+            imgui.close_current_popup()
+        elif res[0]:
             imgui.close_current_popup()
         imgui.end_combo()
     return res
