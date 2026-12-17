@@ -307,9 +307,14 @@ def wanted(ev, report=None):
                 out[f"{G.OVERRIDE}/weapon/ms/{new}/{new}_anim.fpk"] = anim
     for w in nws:
         for d in ICONS:
-            src = f"ui/icon/{d}/{d}_{w.get('icon_from') or w['from']}.gbo"  # icon_from: donors without icons
-            if src in idx:
-                out[f"{G.OVERRIDE}/ui/icon/{d}/{d}_{w['code']}.gbo"] = G.read(src, idx=idx, overrides=False)
+            # icon_from: donors without icons. An icon it lacks comes from `from` instead: passive shields have no
+            # WIN (battle HUD) icon, and a weapon without one is left off the HUD (reachable only by weapon switch;
+            # Gundam Shield Bash, 2026-12-17)
+            for c in dict.fromkeys((w.get("icon_from") or w["from"], w["from"])):
+                src = f"ui/icon/{d}/{d}_{c}.gbo"
+                if src in idx:
+                    out[f"{G.OVERRIDE}/ui/icon/{d}/{d}_{w['code']}.gbo"] = G.read(src, idx=idx, overrides=False)
+                    break
     ov = json.load(open(langfile.OVERRIDES, encoding="utf-8")) if os.path.exists(langfile.OVERRIDES) else {}
     for lang in LANGS:
         b = G.read(f"language/{lang}/{langfile.FILE}", idx=idx, overrides=False)
